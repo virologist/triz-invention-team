@@ -854,7 +854,19 @@ def check_assembler():
         blk("6. 装配器不可运行（shared-core 未找到？）：%s"
             % (r.stderr or r.stdout).strip()[:200])
         return
-    n = len([x for x in r.stdout.split("\n") if x.strip()])
+    # C18 · SUG-03：白名单成员 MD 是装配器人设注入真源。此前只数白名单数量、
+    # 不校验 MD 落盘——删掉 agents/<member>.md 后 contract_enforce 判红、preflight
+    # 仍报「白名单 9 个」= 两门禁判别力分裂；若主理人只跑 preflight 便建队，
+    # 会在缺失成员 MD 的情况下启动。此处逐个机械校验文件是否存在，缺失即 BLOCK。
+    member_ids = [x.strip() for x in r.stdout.split("\n") if x.strip()]
+    missing_md = [m for m in member_ids
+                  if not os.path.isfile(os.path.join(PKG, "agents", m + ".md"))]
+    if missing_md:
+        blk("6. 成员白名单声明 %d 个，但 agents/ 下缺失 %d 个 MD：%s——"
+            "成员 MD 是装配器人设注入真源，缺失不得建队"
+            % (len(member_ids), len(missing_md), "、".join(missing_md)))
+        return
+    n = len(member_ids)
     # S-E39：明确口径——白名单 = 9 个**执行成员**（不含主理人；C14 扩员 2026-11-16）。
     # 全仓「10」口径 = 1 主理人 + 9 成员，两者并列易生歧义，此处显式标注。
     ok("6. 装配器可用，成员白名单 %d 个（= 9 执行成员，不含主理人；"
@@ -936,9 +948,15 @@ def check_declared_skills():
         wrn("7. 成员 MD 中未发现 frontmatter `skills:` 或 `skills/.../SKILL.md` "
             "形态引用（checked=0）——本项实际未校验任何路径")
     elif unresolved:
-        # 只要有声明无法解析就不宣称「全部存在」——避免 ✅/⚠️ 同时出现的语义含混
-        wrn("7. 成员 MD 的 `skills:` 声明形态未被解析：%s——本项无法完整校验"
-            "（已校验 %d 处），请改用 `[...]` 列表或人工核对"
+        # C18 · SUG-01：标量单引号等形态无法被 `[...]` 正则解析，联邦装配器同样
+        # 无法可靠消费——fail-open-with-warning 会制造「preflight 绿灯 + 装配器空注入」
+        # 复合假绿（与引号形态同族；C13·U13 已确立「带引号一律 BLOCK」原则）。
+        # 「列表内单引号判红、标量单引号放行」是判别力分裂，升级为 fail-closed。
+        blk("7. 成员 MD 的 `skills:` 声明形态未被解析：%s——"
+            "形态未被解析，联邦装配器无法可靠消费"
+            "（会形成 preflight 绿灯 + 装配器空注入的复合假绿），"
+            "请改用无引号列表 `skills: [name1, name2]`（联邦通行形态）；"
+            "本项已校验 %d 处"
             % ("、".join(unresolved), checked))
     else:
         ok("7. 成员声明的 %d 处 skill 全部存在于磁盘"
@@ -1012,14 +1030,19 @@ def self_test():
 
     判别力策略（能红变异，全部在 tempdir 完成，**绝不写真实仓库**）：
     构造最小临时包（仅 agents/fixture-member.md + skills/ghost-skill/SKILL.md），
-    以 --expert-dir 指向临时包跑完整 preflight 子进程，抓取第 7 项
-    （frontmatter 技能真源守卫，U13/修 A 加固后）输出行做三组双向断言：
-      V1 单引号形态 `skills: ['ghost-skill']` + 路径真实存在 → 必须 BLOCK
+    以 --expert-dir 指向临时包跑完整 preflight 子进程，抓取第 6/7 项输出行做双向断言：
+      V1 单引号形态 `skills: ['ghost-skill']` + 路径真实存在 → 第 7 项必须 BLOCK
         （引号形态联邦装配器无法解析；本项若绿灯即「守卫绿 + 空注入」复合假绿）
-      V2 无引号形态 `skills: [ghost-skill]` + 路径真实存在 → 必须放行（✅）
-      V3 无引号形态 + 路径不存在 → 必须 BLOCK（声明了编造路径）
-    注：临时包只含第 7 项所需文件，其余检查项会因文件缺失另行 BLOCK/WARN——
-    本自测只断言第 7 项输出行，与其它项解耦、互不干扰。
+      V2 无引号形态 `skills: [ghost-skill]` + 路径真实存在 → 第 7 项必须放行（✅）
+      V3 无引号形态 + 路径不存在 → 第 7 项必须 BLOCK（声明了编造路径）
+      V4 标量单引号 `skills: 'ghost-skill'` + 路径真实存在 → 第 7 项必须 BLOCK
+        （C18·SUG-01：unresolved 分支由 wrn 升为 blk；需额外放一个「健康」MD 令
+         checked>0，避免被 checked==0 分支抢先命中而掩盖 unresolved 真分支）
+      V5 白名单声明 ghost-member 但 agents/ 下无对应 MD → 第 6 项必须 BLOCK
+        （C18·SUG-03：tempdir 复制真实 shim+vendor core+最小 plugin.json，
+         使 --list-members 返回声明 ID 而 MD 缺失，真实跑通 check_assembler）
+    注：临时包只含被断言项所需文件，其余检查项会因文件缺失另行 BLOCK/WARN——
+    本自测只断言目标项输出行，与其它项解耦、互不干扰。
     退出码语义与其它脚本一致：0=全过 1=有失败。
     """
     import shutil
@@ -1034,14 +1057,20 @@ skills: %s
 # fixture 正文（self-test 专用，不含 skills 反引号引用）
 """
 
-    def _run_variant(skills_line, with_skill_file):
-        """在 tempdir 构造最小临时包并跑完整 preflight，返回第 7 项输出行。"""
+    def _run_variant(skills_line, with_skill_file, extra_healthy_md=False):
+        """在 tempdir 构造最小临时包并跑完整 preflight，返回第 7 项输出行。
+        extra_healthy_md=True 时额外放一个健康 MD（无引号列表 + 真实 skill 文件），
+        供 V4 令 checked>0，避免标量单引号被 checked==0 分支抢先命中而掩盖真分支。"""
         tmp = tempfile.mkdtemp(prefix="triz-preflight-selftest-")
         try:
             os.makedirs(os.path.join(tmp, "agents"))
             with open(os.path.join(tmp, "agents", "fixture-member.md"),
                       "w", encoding="utf-8") as f:
                 f.write(md_tmpl % skills_line)
+            if extra_healthy_md:
+                with open(os.path.join(tmp, "agents", "healthy-member.md"),
+                          "w", encoding="utf-8") as f:
+                    f.write(md_tmpl % "[ghost-skill]")
             if with_skill_file:
                 sk_dir = os.path.join(tmp, "skills", "ghost-skill")
                 os.makedirs(sk_dir)
@@ -1058,6 +1087,38 @@ skills: %s
                     line7 = s
                     break
             return line7
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _run_missing_md_variant():
+        """在 tempdir 构造「白名单声明 ghost-member 但 agents/ 下无对应 MD」临时包，
+        复制真实 shim + vendor core + 最小 plugin.json（C14 实证：白名单来源为
+        plugin.json teamInfo.memberAgents），跑完整 preflight，返回第 6 项输出行。
+        全程只读真源、写入仅在 tempdir，绝不触碰真实仓库。"""
+        tmp = tempfile.mkdtemp(prefix="triz-preflight-selftest-v5-")
+        try:
+            os.makedirs(os.path.join(tmp, "scripts"))
+            os.makedirs(os.path.join(tmp, "vendor", "shared-core"))
+            os.makedirs(os.path.join(tmp, ".codebuddy-plugin"))
+            os.makedirs(os.path.join(tmp, "agents"))
+            shutil.copy2(os.path.join(HERE, "assemble_spawn_prompt.py"),
+                         os.path.join(tmp, "scripts", "assemble_spawn_prompt.py"))
+            shutil.copy2(os.path.join(PKG, "vendor", "shared-core",
+                                      "assemble_spawn_prompt.py"),
+                         os.path.join(tmp, "vendor", "shared-core",
+                                      "assemble_spawn_prompt.py"))
+            plugin = {"teamInfo": {"memberAgents": ["ghost-member"]}}
+            with open(os.path.join(tmp, ".codebuddy-plugin", "plugin.json"),
+                      "w", encoding="utf-8") as f:
+                json.dump(plugin, f, ensure_ascii=False)
+            r = subprocess.run(
+                [sys.executable, os.path.abspath(__file__), "--expert-dir", tmp],
+                capture_output=True, text=True, timeout=60)
+            for ln in (r.stdout + r.stderr).splitlines():
+                s = ln.strip()
+                if re.match(r"^(?:✅|❌|⚠️)\s*6\.", s):
+                    return s
+            return ""
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1082,11 +1143,31 @@ skills: %s
         if not good:
             fails.append(name)
 
+    # C18 · SUG-01：V4 标量单引号 `'ghost-skill'` + 路径存在 → 第 7 项必须 BLOCK。
+    # 需额外放一个健康 MD 令 checked>0，否则 checked==0 分支会抢先命中、掩盖
+    # unresolved 真分支（那样即便 unresolved 误放行也测不出来）。
+    ln4 = _run_variant("'ghost-skill'", True, extra_healthy_md=True)
+    good4 = bool(ln4) and "❌" in ln4 and "形态未被解析" in ln4 and "无法可靠消费" in ln4
+    print("  %s %s" % ("✅" if good4 else "❌",
+                       "V4 标量单引号形态 → 必须 BLOCK（SUG-01，unresolved 升为 blk）"))
+    print("     实得：%s" % (ln4 or "(第 7 项无输出行)"))
+    if not good4:
+        fails.append("V4 标量单引号形态 → 必须 BLOCK")
+
+    # C18 · SUG-03：V5 白名单声明成员但 agents/ 下无对应 MD → 第 6 项必须 BLOCK。
+    ln5 = _run_missing_md_variant()
+    good5 = bool(ln5) and "❌" in ln5 and "6." in ln5 and "缺失" in ln5 and "ghost-member" in ln5
+    print("  %s %s" % ("✅" if good5 else "❌",
+                       "V5 白名单声明成员但 MD 缺失 → 必须 BLOCK（SUG-03）"))
+    print("     实得：%s" % (ln5 or "(第 6 项无输出行)"))
+    if not good5:
+        fails.append("V5 白名单声明成员但 MD 缺失 → 必须 BLOCK")
+
     if fails:
         print("\n❌ 自测失败 %d 项：%s" % (len(fails), fails))
         return 1
-    print("\n✅ 自测全通过（第 7 项判据 3 组能红/放行双向断言；"
-          "其余 14 项由 self_gate GATES 与真实 preflight 覆盖）")
+    print("\n✅ 自测全通过（第 7 项判据 4 组 + 第 6 项 MD 落盘 1 组，"
+          "共 5 组能红/放行双向断言；其余项由 self_gate GATES 与真实 preflight 覆盖）")
     return 0
 
 
