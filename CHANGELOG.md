@@ -2,6 +2,56 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.17.0] - 2026-11-29
+
+> **CYCLE-1 · 第 12 轮：C18 全面复测 + C19 跨包根治收口发布**。
+> 不新增缺陷编号（S-E01…S-E80 保持已清偿）。两处**判据行为变更**构成 minor 提版依据：
+> preflight 新增 2 个 BLOCK 分支、联邦装配器对未知技能由静默跳过改为 fail-loud（exit 3）——
+> 均可能让原本「绿灯」的包转为判红，按语义化版本不属 patch。
+
+### Fixed（修复）
+- **C18 · SUG-01：标量单引号 `skills:` 形态由警告升级为 BLOCK**（`scripts/preflight_check.py`
+  `check_declared_skills()` 的 `unresolved` 分支 `wrn()`→`blk()`）。原判据下，
+  `skills: 'patent-law'`（标量单引号）无法被 `[...]` 正则解析 → 只警告放行；
+  而列表内单引号早已 BLOCK —— 同类「带引号形态」判别力分裂，会形成
+  「preflight 绿灯 + 装配器空注入」的复合假绿。现统一 fail-closed，
+  文案指向联邦通行形态 `skills: [name1, name2]`；`missing` / `quoted` / `checked==0` /
+  `ok` 四分支逐字未改。
+- **C18 · SUG-03：装配器白名单逐个校验成员 MD 落盘**（`check_assembler()`）。
+  原实现只数 `--list-members` 行数，删掉 `agents/<member>.md` 后 preflight 仍报
+  「白名单 9 个」RC=0，而 `contract_enforce` 判红 —— 两门禁判别力分裂，
+  主理人只跑 preflight 即会在缺人设真源的情况下建队。现逐 ID 校验
+  `agents/<id>.md` 存在性，缺失即 BLOCK 并列出缺失 ID；全部存在时原 `ok()` 文案逐字保留。
+- **C19 · A-2/N1 跨包根治：联邦装配器未知技能 fail-loud**
+  （`vendor/shared-core/assemble_spawn_prompt.py`，同步自 `shared-core` 真源
+  `9b73cd4b1fb19e719f0c730ba88a948fc411195386bb53755cddcf8392a865f6` / 708 行）。
+  `resolve_skill_paths()` 在 `skills/<name>/` 与 `skills/**/<name>.md` 两处均未命中时，
+  由静默跳过改为打印包根 + 技能名并 `exit 3`（与 `resolve_expert_dir` / `load_member_md`
+  的「资源缺失」退出码口径一致）。合法技能的解析结果与顺序逐字不变。
+- **`VENDOR.json` 元数据更正**：`upstream_repo` 原为 `virologist/vet-med-ppt-team`
+  （TRIZ 包的 vendor 清单里挂着 vet-med 包名，属复制残留），改为
+  `my-experts/triz-invention-team`，与其余三包 `my-experts/<pkg>` 口径一致。
+
+### Changed（变更）
+- `preflight_check.py --self-test` 判据断言 **3 组 → 5 组**：原 V1/V2/V3 一字未改，
+  新增 V4（标量单引号必须 BLOCK，附「健康 MD」抬高 `checked` 以避开 `checked==0`
+  前置分支，PK-自测-02 教训）、V5（白名单声明成员但 `agents/` 无对应 MD 必须 BLOCK，
+  tempdir 内复制真实 shim + vendor core + 最小 `plugin.json` 真跑 `check_assembler`）。
+- preflight 检查项数仍为 **15 项**（只加严判据，不增项）；`self_gate` 门禁清单仍 **18 项**。
+
+### Verified（验证）
+- `preflight` RC=0（警告 5 项，均为未传可选参数）· `preflight --self-test` **5 组全过** ·
+  `self_gate` **18/18** · `version_consistency` **5 位一致 2.17.0** ·
+  `tests/test_vendor_core.py` **6/6**（V3 清单自洽 / V4 联邦防漂移 / V6 git-clone 兜底冒烟）·
+  四包 vendor 副本实算 sha256 全等 `9b73cd4b…`。
+- 能红三段式（C18 已由 P3 独立验证）：HEAD 版 RC=0 静默 → FIX RC=1/3 → 还原 RC=0，
+  证判据非恒真硬编码。
+
+### 待审 / 未验证（如实保留，不宣称完成）
+- `release-sync.sh --confirm` 全链未跑（发布链含多副本同步，本轮仅做 git 提交/推送）。
+- 真实多 agent spawn 未重跑（C18 仅改 preflight 判据，`self_gate` 18/18 间接覆盖装配器）。
+- U11 治理债保持登记状态：12 个历史版本有 CHANGELOG 段无 tag，映射不可靠，不批量补。
+
 ## [2.16.0] - 2026-11-18
 
 > **CYCLE-1 · 第 11 轮收口（C11–C15 五轮成果一次性发布）**。
