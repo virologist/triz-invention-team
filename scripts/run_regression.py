@@ -480,12 +480,20 @@ def _abstract_body(sec):
         sec, re.S)
     if bm:
         return bm.group(1)
+    # 2026-12-01 修（L2 重跑实测）：「【摘要正文】」全角括注形态与 **加粗** 同义——
+    # 正文从标记行下一行起到段尾 metadata 块前。旧判据只认加粗形态，
+    # 该形态下正文标记行被当普通块 → 连同四句式括注一起计入（259→376 假红）。
+    bm2 = re.search(r"【摘要正文】\s*\n+(.*?)(?=\n\s*[（\[](?:四句式|机械|验证|核对|结论|自查))", sec, re.S)
+    if bm2:
+        return bm2.group(1)
     blocks = [b.strip() for b in re.split(r"\n\s*\n", sec) if b.strip()]
     body = []
     for b in blocks:
         if re.fullmatch(r"[\s*_\-]{3,}", b):  # 分隔线 `---`，非正文
             continue
-        head = re.sub(r"^[\s*_#>|\-]+", "", b)[:16]
+        # 2026-12-01 修（L2 重跑实测）：块头排版标记扩容——「【摘要正文】」这类全角括注
+        # 与 **加粗** 同属排版标记，未剥掉会导致 metadata 判定失效（块整体计入 266）
+        head = re.sub(r"^[\s*_#>|\-\u3010\u3011]+", "", b)[:16]
         if ABSTRACT_META_WORDS.search(head):
             continue
         body.append(b)

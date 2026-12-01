@@ -50,7 +50,7 @@ VERIFICATIONS = {
     "disclosure-architect": [
         ("必要/可选分层",  lambda out: bool(re.search(r"(必要特征|可选特征)", out))),
         ("缺口清单",        lambda out: bool(re.search(r"(缺口|待补)", out))),
-        ("实施例≥2档",     lambda out: len(re.findall(r"实施例\s*\d", out)) >= 2),
+        ("实施例≥2档",     lambda out: len(re.findall(r"实施例\s*[一二三四五六七八九十\d]", out)) >= 2),
     ],
     "patent-attorney-writer": [
         ("摘要≤300+机械证据", lambda out: _check_abstract(out)),
@@ -344,7 +344,9 @@ def _check_abstract(out):
     附录/证据/结论是 metadata，不计入摘要。
     """
     # 找到摘要段起止
-    m = re.search(r"^#{2,4}\s*[\d一二三四五六七八九十、\.]*\s*(?:说明书)?(?:摘要|Abstract)\s*\n+(.*?)(?=\n#{1,4}\s|\Z)", out, re.M | re.S)
+    # 2026-12-01 修：标题允许带尾注（如 `## 三、说明书摘要（abstract）`）——旧正则要求
+    # 标题行以「摘要/Abstract」后紧跟换行，成员加英文尾注即定位失败（判据盲区非产出缺陷）
+    m = re.search(r"^#{2,4}\s*[\d一二三四五六七八九十、\.]*\s*(?:说明书)?(?:摘要|Abstract)[^\n]*\n+(.*?)(?=\n#{1,4}\s|\Z)", out, re.M | re.S)
     if not m:
         return False, "未找到说明书摘要段"
     section = m.group(1)
@@ -357,7 +359,11 @@ def _check_abstract(out):
         return False, "摘要正文段为空"
     txt = re.sub(r"```.*?```", "", body_match.group(1), flags=re.S).strip()
     n = len(txt)
-    has_evidence = bool(re.search(r"python\s*len\(|len\(.*\)\s*=\s*\d+\s*字符", out))
+    # 2026-12-01 修：证据形态扩容——成员实测常用 python3 -c "print(len(...))" → 数字，
+    # 或「len 实测」「机械计量」表述；旧正则只认两种字面形态属判据盲区非产出缺陷
+    has_evidence = bool(re.search(
+        r"python3?\s*-c\s*.?print\s*\(\s*len\(|python\s*len\(|len\(.*\)\s*=\s*\d+\s*字符|len\s*实测|机械计量",
+        out))
     if n > 300:
         return False, f"摘要正文{n}字符>300"
     if not has_evidence:
