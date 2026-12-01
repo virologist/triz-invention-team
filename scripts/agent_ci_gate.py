@@ -87,7 +87,14 @@ def _is_legacy_name(name: str) -> bool:
     return False
 
 def manual_validate(instance: dict, schema: dict) -> list:
-    """无jsonschema依赖的手动校验：必填+枚举+pattern。返回错误列表（空=通过）。"""
+    """无 jsonschema 依赖时的手动校验（D2 · v2.18.0 加固）。
+
+    旧实现只覆盖「必填 + enum + pattern + integer 上下界」，与 jsonschema 路径存在
+    判别力差：float 0.82 会被 integer 分支抓住，但 bool(True) 因 Python 的
+    `bool ⊂ int` 被放行，string 的 minLength/maxLength 与 number 类型完全不查。
+    现补齐四类缺口，保证「有无 jsonschema」两条路径判据一致（同一契约、同一结果）。
+    返回错误列表（空=通过）。
+    """
     errors = []
     required = schema.get("required", [])
     for f in required:
@@ -99,23 +106,44 @@ def manual_validate(instance: dict, schema: dict) -> list:
             if schema.get("additionalProperties") is False:
                 errors.append(f"unknown field (additionalProperties=false): {k}")
             continue
-        ptype = props[k].get("type")
+        spec = props[k]
+        ptype = spec.get("type")
+        # bool 在 Python 里是 int 的子类，但 JSON Schema 明确不是 integer/number
+        is_bool = isinstance(v, bool)
         if ptype == "integer":
-            if not isinstance(v, int):
+            if is_bool or not isinstance(v, int):
                 errors.append(f"{k}: expected integer, got {type(v).__name__}")
             else:
-                mn, mx = props[k].get("minimum"), props[k].get("maximum")
+                mn, mx = spec.get("minimum"), spec.get("maximum")
+                if mn is not None and v < mn: errors.append(f"{k}: {v} < min {mn}")
+                if mx is not None and v > mx: errors.append(f"{k}: {v} > max {mx}")
+        elif ptype == "number":
+            if is_bool or not isinstance(v, (int, float)):
+                errors.append(f"{k}: expected number, got {type(v).__name__}")
+            else:
+                mn, mx = spec.get("minimum"), spec.get("maximum")
                 if mn is not None and v < mn: errors.append(f"{k}: {v} < min {mn}")
                 if mx is not None and v > mx: errors.append(f"{k}: {v} > max {mx}")
         elif ptype == "string":
             if not isinstance(v, str):
                 errors.append(f"{k}: expected string, got {type(v).__name__}")
             else:
-                if "enum" in props[k] and v not in props[k]["enum"]:
-                    errors.append(f"{k}: '{v}' not in enum {props[k]['enum']}")
-                pat = props[k].get("pattern")
+                if "enum" in spec and v not in spec["enum"]:
+                    errors.append(f"{k}: '{v}' not in enum {spec['enum']}")
+                pat = spec.get("pattern")
                 if pat and not re.match(pat, v):
                     errors.append(f"{k}: '{v}' doesn't match pattern {pat}")
+                lo, hi = spec.get("minLength"), spec.get("maxLength")
+                if lo is not None and len(v) < lo: errors.append(f"{k}: len {len(v)} < minLength {lo}")
+                if hi is not None and len(v) > hi: errors.append(f"{k}: len {len(v)} > maxLength {hi}")
+        elif ptype == "array":
+            if not isinstance(v, list):
+                errors.append(f"{k}: expected array, got {type(v).__name__}")
+            elif "minItems" in spec and len(v) < spec["minItems"]:
+                errors.append(f"{k}: {len(v)} items < minItems {spec['minItems']}")
+        elif ptype == "object":
+            if not isinstance(v, dict):
+                errors.append(f"{k}: expected object, got {type(v).__name__}")
     return errors
 
 

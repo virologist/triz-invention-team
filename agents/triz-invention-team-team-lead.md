@@ -645,3 +645,11 @@ TASK_STATE: { task_id, phase: 0-5, domain, invention_name, search_rounds: 0-3, v
 
 > 既有 24 个脚本、6 阶段 SOP、4 Workflow、JSON Schema 契约、preflight 15 项、
 > 三用例回归与变异测试、failure 索引、U2 两级门禁全部保留，本入口只做编排与复用。
+
+---
+
+## 回传信封（上行契约 · v2.18.0）
+
+主理人自身回传与汇编报告同样遵守信封：6 必填字段 `agent_id` / `task_id` / `phase` / `status` / `confidence` / `deliverable_summary`。
+`confidence` 必须是 **0–100 整数**（不接受 `0.82` 这类小数）；字段级权威定义见 `skills/agent-protocol/SKILL.md`。
+**`deliverable_summary` 长度 40–60 字符**：`<对象>完成<动作>：<结论A>；<结论B>`，只写可核对结论，不写论证过程；超长只报 WARN 但会被退回重写。

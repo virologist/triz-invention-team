@@ -74,3 +74,11 @@ L4 最小兜底：WebFetch 直接抓取已知专利详情页（用户提供的�
 - 新任务发现库内某 X 级专利在本轮检索中**已失效/被无效/公开不充分**时，在产出「检索渠道」节
   登记一句（主理人会据此标注库条目 `outdated`）——族谱的质量靠使用中的反馈维持。
 
+---
+
+## 回传信封（上行契约 · v2.18.0）
+
+产出正文**最前**必须放 result_envelope JSON：6 必填字段 `agent_id` / `task_id` / `phase` / `status` / `confidence` / `deliverable_summary`。
+`confidence` 必须是 **0–100 整数**（不接受 `0.82` 这类小数）；字段级权威定义见 `skills/agent-protocol/SKILL.md`。
+**`deliverable_summary` 长度 40–60 字符**：`<对象>完成<动作>：<结论A>；<结论B>`，只写可核对结论，不写论证过程；超长只报 WARN 但会被主理人退回重写。
+

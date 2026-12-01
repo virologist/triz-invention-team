@@ -2,6 +2,63 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.18.0] - 2026-11-30
+
+> **TRIZ 多 agent spawn 重跑（C22）暴露的 6 项判据缺陷 D1–D6 全数修复**。
+> 三处判据行为变更（D1 假红转绿、D2 假绿转红、D5 条件膨胀收敛）构成 minor 提版依据；
+> D3/D4/D6 为契约发布与清洗口径补齐。全部改动配「能红三段式」验证台
+> （`tests/test_regression_judges.py`，16 项检查，旧版失准 / 新版归正 / 真违规仍红）。
+
+### Fixed（修复）
+- **D1【严重】A4/A5 对排版标记敏感 → 合规内容假红**（`scripts/run_regression.py`）。
+  `extract_section()` 现容忍 `一、` / `1.` / `2）` 序号前缀，并按标题层级切段
+  （旧实现遇 `###` 子标题即截断，`## 二、说明书` 只能取到空串）。
+  `check_abstract_max_chars()` 新增 `_abstract_body()`：优先取 `**摘要正文**` 加粗段，
+  无标记时按空行切块并排除「机械验证 / 摘要四句式核对 / 结论 / 自查」等 metadata 块。
+  实测 A06 摘要从误计的 413 字符回到**正确 280 字符**，中文序号标题下的权项段也可定位。
+- **D2【中】A2 只查字段存在 → schema 类型/范围违规被放行**（`scripts/run_regression.py`
+  + `scripts/agent_ci_gate.py`）。A2 现复用 `agent_ci_gate.validate_envelope()` 做完整 JSON
+  Schema 校验（唯一校验实现，不另起判据），校验器不可用即 FAIL（fail-closed，
+  不以「字段存在」冒充契约已验）。`manual_validate()` 同步补齐 bool≠integer、
+  string minLength/maxLength、number、array/object 四类缺口，保证有无 jsonschema 两路判据一致。
+  **真实归档 c01 的 `status: "completed"`（不在枚举内）由此被检出——原判据下是假绿；
+  该产出按历史归档不改，作为真实违规证据保留。**
+- **D3【中】schema `metrics` 禁止扩展与「推荐容器」语义冲突**
+  （`skills/agent-protocol/result_envelope.schema.json` v1.2.0 → v1.3.0）。
+  `additionalProperties: false` → `true`，成员可追加 `pairs_queried` /
+  `matrix_rc0_recommended` / `search_expressions_total` 等实测度量；
+  已有 4 键的类型与 `duration_source` 枚举约束逐字保留（三段式 D3-b 验证不放水）。
+- **D4【中】`strip_selfcheck_lines` 漏「模糊词」→ 自检行自我触发禁词**（两处）。
+  `scripts/run_regression.py` 关键词表补「模糊词 / 模糊表述 / 模糊用语 / 禁词」，
+  新增后向相邻结构判定与「同一行 ≥2 个不同禁词 + 列举/计数结构」兜底；
+  `scripts/contract_enforce.py::_clean_for_forbidden_scan` 同步识别自检节标题。
+  正文真违规（自检行之外仍有「大约/左右」）仍判红（三段式 D4-b）。
+- **D5【低】A7 把引用的上游编号当本轮条件**（`scripts/run_regression.py`）。
+  现优先在「前置条件清单」标题段内提取**定义式小标题**（`### K1 · …`），
+  映射/对账表里的 `M1/M2` 引用不再膨胀条件数；下游匹配改词边界（防 `K1` 命中 `K10`）。
+  实测 A07 条件数 16 → **9**，与二审定义的 K1–K9 一致。
+- **D6【低】`deliverable_summary` 40–60 字符契约只存在于守卫代码**。
+  契约写入 `skills/agent-protocol/SKILL.md`「摘要长度契约」节（含合规/违规示例）
+  与全部 10 份成员 MD 的「回传信封」段（spawn 时人设全文注入，成员真正可见）；
+  `contract_enforce._check_summary()` 的提取正则改为平铺匹配，修复 `metrics` 等嵌套对象
+  排在摘要之前时「未提取到」的假 WARN。WARN 级别与历史日期豁免不变。
+
+### Added（新增）
+- `tests/test_regression_judges.py`：判据**能红三段式**验证台。自包含 fixture，
+  对 D1–D6 共 16 项检查逐项取证：段1 对 v2.17.0 工作树复现错误判定（9 假红 / 3 假绿 +
+  真违规基线），段2/段3 对当前包断言「合规转绿、真违规仍红」。
+  `tests/README.md` 增「判据能红三段式」节与命令。
+
+### Verification（验证）
+- 三段式 `--stage all --ref /tmp/triz-v2170`：**16/16 符合预期**。
+- 真实归档 `outputs/regression-20261130/`：a01 **6/7**（仅 A6 墙钟 61.5min > 45min，
+  环境性信号非包缺陷）、b01 **7/8 + 1 INFO**、c01 **7/8**（A2 新检出 `status=completed` 真违规）。
+- 入库基线 `tests/baselines/l2-full-a01` **7/7 PASS**、`l1-analyst-b01` **7/8 PASS + 1 INFO**
+  （D1 修复未破坏历史基线）。
+- `self_gate` **18/18** · `preflight` RC=0（5 项参数未传警告，非阻断）·
+  `agent_ci_gate --self-test` 3 组全过 · `contract_enforce --self-test` 全过 ·
+  `tests/test_vendor_core.py` **6/6** · `version_consistency` 5 位一致。
+
 ## [2.17.0] - 2026-11-29
 
 > **CYCLE-1 · 第 12 轮：C18 全面复测 + C19 跨包根治收口发布**。

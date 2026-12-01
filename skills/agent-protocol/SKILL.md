@@ -43,9 +43,28 @@ description: "团队智能体通信契约的形式化规范 — JSON Schema形�
 | `phase` | integer | 0-5 |
 | `status` | enum | `success` / `partial` / `failed` / `blocked` |
 | `confidence` | integer | 0-100 |
-| `deliverable_summary` | string | 1-500字符，一句话摘要 |
+| `deliverable_summary` | string | schema 层面 1-500字符；**团队执行口径 40-60 字符**（见下节） |
 
-可选字段：`evidence`（推荐，证据链数组）、`issues`（自评问题）、`next_agent_hint`、`metrics`（duration_ms/retry_count）
+可选字段：`evidence`（推荐，证据链数组）、`issues`（自评问题）、`next_agent_hint`、`metrics`（duration_ms / retry_count，且允许追加自定义度量键，见 schema `additionalProperties: true`）
+
+### 摘要长度契约（40–60 字符 · v2.18.0 修 D6）
+
+`contract_enforce.py` 的 `SUMMARY_MIN_CHARS = 40` / `SUMMARY_MAX_CHARS = 60` 是机械判据，
+2026-10-15 S5-4 起生效；但契约此前**只写在守卫代码里**，成员 MD 与本技能均无此条款，
+成员实测写出 156 / 263 字符的长摘要，全部 WARN——成员无从知晓，属契约发布缺失，不是执行问题。
+
+**口径**：`<对象>完成<动作>：<结论A>；<结论B>；…` —— 一句话给出对象、动作与可核对结论，
+不写论证过程、不列证据链（那些放正文的 `evidence` / 结论段）。
+
+| 判定 | 示例 | 字符数 |
+|------|------|--------|
+| ✅ 合规 | `完成权利要求书撰写：独权 1 项按三段骨架；从属 9 项无跳号；摘要实测 280 字符零模糊用语` | 约 49 |
+| ❌ 过短 | `完成撰写` | 4 |
+| ❌ 过长 | `完成权利要求书撰写：……（把十项权项逐项复述一遍、附全部证据与缺口清单）` | 156+ |
+
+**判定级别**：WARN（不阻断交付），由 `contract_enforce._check_summary()` 机械计量；
+`task_id` 日期早于 `20261015` 的历史产出豁免。本契约同时写入 9 份成员 MD 的「回传信封」段，
+成员在 spawn 时即可读到；本技能是字段级唯一权威源。
 
 ### 墙钟双轨制（S-E12 · 2026-11-09）
 

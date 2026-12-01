@@ -241,6 +241,14 @@ VERIFY  门禁校验（格式/约束/前置条件/质量）
 }
 ```
 
+> **摘要长度契约（v2.18.0 · 修 D6）**：`deliverable_summary` 在 schema 层面 1–500 字符，
+> 团队执行口径 **40–60 字符**（`<对象>完成<动作>：<结论A>；<结论B>`）。契约全文与示例见
+> `skills/agent-protocol/SKILL.md`「摘要长度契约」节；由 `contract_enforce._check_summary()`
+> 机械判定（WARN 级，不阻断）。
+> **metrics 扩展（v2.18.0 · 修 D3）**：schema v1.3.0 起 `metrics.additionalProperties: true`，
+> 成员可追加 `pairs_queried` / `matrix_rc0_recommended` 等自定义实测度量；
+> `duration_ms` / `duration_ms_wall` / `duration_source` / `retry_count` 4 键的既有约束不变。
+
 **status语义**：
 - `success`：完整满足output_contract
 - `partial`：部分满足，issues非空，需编排者判断是否可用

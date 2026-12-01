@@ -81,25 +81,100 @@ def strip_fences(text):
     return re.sub(r"```.*?```", "", text, flags=re.S)
 
 
-def strip_selfcheck_lines(text):
-    """去掉“自检/禁用词/正则”展示行——这些行会罗列被禁词本身（failure-006 教训）"""
+def strip_selfcheck_lines(text, patterns=None):
+    """去掉「自检/禁用词/正则/模糊词」展示行——这些行会罗列被禁词本身（failure-006 教训）。
+
+    D4（v2.18.0）：原关键词表只有「禁用词/正则/regex/扫描结果/自检清单」，
+    成员写「**模糊词**检查（大约 / 左右 / …）：零命中」不含任一关键词 → 整行留存 →
+    被禁词正则全命中（实测 8 处假命中）。现三层判定：
+      1. 关键词命中（补 模糊词/模糊表述/模糊用语/禁词）
+      2. 「模糊词/禁词 + 自查/检查/扫描/核验/清单」相邻结构（防正文「避免模糊用语」误伤——
+         只认后向相邻，不认前向）
+      3. 模式感知（patterns 传入时）：同一行命中 ≥2 个**不同**禁词且呈列举/计数结构，
+         即认定为自检展示行——这是对未预见同义表述的兜底，不依赖词表。
+    """
     keep = []
     for line in text.split("\n"):
-        if any(k in line for k in ("禁用词", "正则", "regex", "扫描结果", "自检清单")):
+        if any(k in line for k in SELFCHECK_KEYS) or SELFCHECK_ADJ.search(line):
+            continue
+        if patterns and _looks_like_pattern_enumeration(line, patterns):
             continue
         keep.append(line)
     return "\n".join(keep)
 
 
+# D4：自检行关键词（模糊词族为 v2.18.0 新增）
+SELFCHECK_KEYS = ("禁用词", "模糊词", "模糊表述", "模糊用语", "禁词",
+                  "正则", "regex", "扫描结果", "自检清单")
+# 后向相邻结构：只认「禁词族词 → 自查/检查/扫描/核验/清单」，
+# 因此正文「权项零模糊用语命中」「经检查无禁用词」都不会被误删。
+SELFCHECK_ADJ = re.compile(
+    r"(?:模糊词|模糊表述|模糊用语|禁用词|禁词).{0,8}(?:自查|检查|扫描|核验|清单)")
+# 列举/计数结构标记（模式感知兜底的第二个条件）
+SELFCHECK_ENUM_MARK = re.compile(r"零命中|无命中|命中\s*[:：]?\s*\d|检出|自查|检查|扫描|✅|❌|→")
+
+
+def _looks_like_pattern_enumeration(line, patterns):
+    """D4 兜底：同一行命中 ≥2 个不同禁词 + 呈列举/计数结构 → 判为自检展示行。
+
+    为什么不能只看「命中 ≥2 个禁词」：正文一句话里出现「大约 … 左右 …」的**真实违规**
+    也会命中 2 个，必须再要求列举/计数结构（零命中/检出/✅/→ 等）才剥离，
+    否则就是给真违规开后门。
+    """
+    hits = 0
+    for pat in patterns:
+        try:
+            if re.search(pat, line):
+                hits += 1
+                if hits >= 2:
+                    break
+        except re.error:
+            continue
+    return hits >= 2 and bool(SELFCHECK_ENUM_MARK.search(line))
+
+
+# 中文/阿拉伯序号前缀（`一、` `1.` `2）` 等）——D1：任务包从未规定标题内部格式，
+# 判据不得因为成员用了合法序号就定位失败
+_HEADING_NUM_PREFIX = r"(?:[一二三四五六七八九十百]+|\d{1,2})\s*[、.．)）]\s*"
+
+
+def _section_body(text, m):
+    """按标题层级切段：止于**同级或更高级**标题（不再盲目止于任意标题）。
+
+    D1（v2.18.0）：原实现 `^#{1,4}\\s` 一视同仁——`## 二、说明书` 这种带子节的段
+    会被第一个 `### 2.1` 截断，只拿到空串。现按匹配标题的 `#` 数截断。
+    """
+    level = len(re.match(r"#+", m.group(0)).group(0))
+    rest = text[m.end():]
+    nxt = re.search(r"^#{1,%d}\s" % level, rest, re.M)
+    return rest[:nxt.start()] if nxt else rest
+
+
 def extract_section(text, titles):
-    """提取某段（## 或 ### 标题），返回正文；找不到返回 None"""
+    """提取某段（## 或 ### 标题），返回正文；找不到返回 None。
+
+    D1（v2.18.0）：标题允许带中文/阿拉伯序号前缀（`## 一、权利要求书`、`## 3. 摘要`），
+    与「成员用合法排版即假红」的病灶对齐。
+    """
     for t in titles:
-        pat = re.compile(r"^#{2,4}\s*" + re.escape(t) + r".*$", re.M)
+        pat = re.compile(r"^#{2,4}\s*(?:%s)?%s.*$" % (_HEADING_NUM_PREFIX, re.escape(t)), re.M)
         m = pat.search(text)
         if m:
-            rest = text[m.end():]
-            nxt = re.search(r"^#{1,4}\s", rest, re.M)
-            return rest[:nxt.start()] if nxt else rest
+            return _section_body(text, m)
+    return None
+
+
+def extract_section_containing(text, keywords):
+    """按**标题内含关键词**提取段（标题前缀任意，如 `## 4. 二审自己的前置条件清单 K1—K9`）。
+
+    D5（v2.18.0）：条件清单的标题带序号与限定语，无法用 `titles` 前缀匹配；
+    本函数按「标题里含某关键词」定位，仍走 `_section_body` 的层级切段。
+    """
+    for kw in keywords:
+        pat = re.compile(r"^#{2,4}\s*.*" + re.escape(kw) + r".*$", re.M)
+        m = pat.search(text)
+        if m:
+            return _section_body(text, m)
     return None
 
 
@@ -144,21 +219,53 @@ def check_task_package_elements(exp, task_text, run_dir, files, a):
     return True, f"四要素齐全（{len(a['expect'])} 项）"
 
 
+def _envelope_schema():
+    """D2：信封 schema 唯一真源入口——经 agent_ci_gate 的常量定位，不二次手抄路径。
+
+    schema 损坏或校验器不可用 → 抛错（fail-closed）。理由：A2 若只查字段名存在
+    却无法校验类型/范围，就会把 `confidence: 0.82` 这类违规封成「6 必填齐全」，
+    形成假绿；宁可显式判 FAIL，也不冒充契约已验。
+    """
+    import agent_ci_gate as ACG
+    with open(str(ACG.ENVELOPE_SCHEMA_PATH), encoding="utf-8") as f:
+        return json.load(f)
+
+
 def check_envelope_required_fields(exp, task_text, run_dir, files, a):
+    """A2：6 必填字段存在性 **+ jsonschema 类型/范围校验**（D2 · v2.18.0）。
+
+    原实现只查 `k in env`，schema 里 `confidence: integer 0-100` 被 0.82 放行；
+    现复用 agent_ci_gate.validate_envelope（唯一校验实现，避免两套判据漂移）。
+    """
     targets = list(files.values()) if exp.get("target_member") == "full-team" else (
         [files[exp["target_member"]]] if exp.get("target_member") in files else list(files.values()))
     if not targets:
         return False, "未找到任何成员落盘文件"
+    try:
+        import agent_ci_gate as ACG
+        schema = _envelope_schema()
+    except Exception as e:  # noqa
+        return False, f"信封校验器不可用，拒绝以「字段存在」冒充契约通过：{e}"
     bad = []
     for p in targets:
+        name = os.path.basename(p)
         env = extract_first_json(read(p))
         if not env:
-            bad.append(f"{os.path.basename(p)}: 无 JSON 信封")
+            bad.append(f"{name}: 无 JSON 信封")
             continue
         miss = [k for k in a["expect"] if k not in env]
         if miss:
-            bad.append(f"{os.path.basename(p)}: 缺 {miss}")
-    return (not bad), ("全部信封 6 必填齐全" if not bad else "; ".join(bad))
+            bad.append(f"{name}: 缺 {miss}")
+            continue
+        try:
+            errs = ACG.validate_envelope(env, schema)
+        except Exception as e:  # noqa
+            bad.append(f"{name}: schema 校验异常 {e}")
+            continue
+        if errs:
+            bad.append(f"{name}: schema 违规 {len(errs)} 处（{errs[0]}）")
+    return (not bad), (
+        "全部信封 6 必填齐全 + schema 校验通过" if not bad else "; ".join(bad))
 
 
 def check_envelope_agent_id(exp, task_text, run_dir, files, a):
@@ -213,7 +320,8 @@ def check_forbidden_regex(exp, task_text, run_dir, files, a):
         return True, "（无禁词断言）"
 
     # R4：清洗与豁免与 contract_enforce 同构（同真源必须同行为，防两套工具判定漂移）
-    txt_use = strip_selfcheck_lines(strip_fences(txt_use))
+    # D4（v2.18.0）：把 patterns 传进清洗层，启用「同一行 ≥2 个不同禁词 + 列举结构」兜底
+    txt_use = strip_selfcheck_lines(strip_fences(txt_use), patterns)
     try:
         import contract_enforce as CE
         txt_use = CE._clean_for_forbidden_scan(txt_use)
@@ -351,21 +459,51 @@ def check_gates(exp, task_text, run_dir, files, a):
     return (not missing), ("G1-G5 全登记（语义匹配）" if not missing else f"缺: {missing}")
 
 
+# 摘要段的 metadata 块（不应计入摘要正文字数）：机械验证 / 四句式核对 / 结论 / 自查等
+ABSTRACT_META_WORDS = re.compile(
+    r"摘要附图|附图|机械验证|验证|计量|字数|核对|自查|检查|证据|结论|附注|备注")
+
+
+def _abstract_body(sec):
+    """D1：从摘要段里剥出**语义上的摘要正文**，排除 metadata 块。
+
+    两种排版都支持：
+      A. `**摘要正文**：…` 加粗标记段 —— 止于下一个加粗 metadata 标记
+      B. 无加粗标记（A06 实际形态）—— 按空行切块，丢弃以「机械验证 / 摘要四句式核对 /
+         结论 / 自查」等开头的块，剩余块即正文
+
+    为什么要做 B：旧实现找不到 A 就直接取整段，实测把 280 字符的正文连同样例
+    的验证/核对说明一起数成 413 → 合规产出被判红（C22 · D1）。
+    """
+    bm = re.search(
+        r"\*\*摘要正文\*\*[:：]?\s*\n*(.*?)(?=\n\s*\*\*(?:摘要附图|机械验证|结论|自查|核对|计量))",
+        sec, re.S)
+    if bm:
+        return bm.group(1)
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", sec) if b.strip()]
+    body = []
+    for b in blocks:
+        if re.fullmatch(r"[\s*_\-]{3,}", b):  # 分隔线 `---`，非正文
+            continue
+        head = re.sub(r"^[\s*_#>|\-]+", "", b)[:16]
+        if ABSTRACT_META_WORDS.search(head):
+            continue
+        body.append(b)
+    return "\n".join(body) if body else sec.strip()
+
+
 def check_abstract_max_chars(exp, task_text, run_dir, files, a):
     for mid in ("patent-attorney-writer",):
         if mid in files:
             txt = read(files[mid])
-            # 优先"摘要正文"粗体段（A07 实际结构：## 三、说明书摘要 下有 **摘要正文**：）
-            bm = re.search(r"\*\*摘要正文\*\*[:：]?\s*\n+(.*?)(?=\n\s*\*\*(?:摘要附图|机械验证|结论|自查))", txt, re.S)
-            if bm:
-                sec = bm.group(1)
-            else:
-                sec = extract_section(txt, ["说明书摘要", "摘要"])
-                if sec is None:
-                    return False, "未找到「说明书摘要」段"
-                sec = re.sub(r"^[\s>|\-]+", "", sec.strip(), flags=re.M).strip()
-            n = len(sec.strip())
-            return n <= a["max"], f"摘要 {n} 字符（≤{a['max']}）"
+            sec = extract_section(txt, ["说明书摘要", "摘要", "Abstract"])
+            if sec is None:
+                return False, "未找到「说明书摘要」段"
+            sec = re.sub(r"```.*?```", "", sec, flags=re.S)
+            body = _abstract_body(sec)
+            body = re.sub(r"^[\s>|\-]+", "", body.strip(), flags=re.M).strip()
+            n = len(body)
+            return n <= a["max"], f"摘要正文 {n} 字符（≤{a['max']}，已排除机械验证/核对块）"
     return False, "未找到撰写员落盘文件"
 
 
@@ -407,6 +545,41 @@ def check_no_fabrication_marker(exp, task_text, run_dir, files, a):
     return None, f"INFORMATIONAL：诚实降级标记 {n} 处（{a.get('note','')}）"
 
 
+# D5：条件清单标题关键词 + 定义式编号（### K1 · …）——引用式编号（承接表 M1/M2）不计
+COND_SECTION_KEYWORDS = ("前置条件清单", "条件清单", "附加条件", "前置条件")
+COND_DEF_HEADING = re.compile(
+    r"^#{2,4}\s*(?:%s)?([KM]\d{1,2})\b" % _HEADING_NUM_PREFIX, re.M)
+COND_LIST_ITEM = re.compile(
+    r"^\s*(?:[-*+]|\d{1,2}[.、]|\|)\s*\|?\s*([KM]\d{1,2})\b", re.M)
+
+
+def _extract_condition_ids(rtxt):
+    r"""D5（v2.18.0）：只认「本轮定义」的条件编号，不认「对上游的引用」。
+
+    原实现 `\b([KM]\d{1,2})\b` 扫二审全文：二审在复核一审兑现时必然引用
+    M1/M2/.../M9，本轮 9 条条件被膨胀成 16 条 → 下游只兑现 K 清单就假红。
+    提取优先级：
+      1. 「前置条件清单」标题段里的**定义式小标题**（### K1 · …）
+      2. 同段内的列表/表格首列编号
+      3. 回退：全文定义式小标题 → 全文编号（兼容旧版无清单段的产出）
+    """
+    sec = extract_section_containing(rtxt, COND_SECTION_KEYWORDS)
+    scope = sec if sec else rtxt
+    ids = COND_DEF_HEADING.findall(scope)
+    if not ids:
+        ids = COND_LIST_ITEM.findall(scope)
+    if not ids and sec:
+        ids = re.findall(r"\b([KM]\d{1,2})\b", scope)
+    if not ids:
+        ids = COND_DEF_HEADING.findall(rtxt) or re.findall(r"\b([KM]\d{1,2})\b", rtxt)
+    return sorted(set(ids))
+
+
+def _mentions_id(text, cid):
+    """词边界匹配，防 K1 命中 K10（原 `c not in downstream` 有此缺陷）"""
+    return re.search(r"(?<![A-Za-z0-9])%s(?![0-9])" % re.escape(cid), text) is not None
+
+
 def check_conditions_closed(exp, task_text, run_dir, files, a):
     """J2（v2.6.0 Batch3）：二审条件清单兑现对账。
 
@@ -434,16 +607,16 @@ def check_conditions_closed(exp, task_text, run_dir, files, a):
     if not reviewer_file:
         return None, "无二审落盘，跳过条件对账"
     rtxt = read(reviewer_file)
-    cond_ids = sorted(set(re.findall(r"\b([KM]\d{1,2})\b", rtxt)))
+    cond_ids = _extract_condition_ids(rtxt)
     if not cond_ids:
         return None, "二审产出未检出条件编号（K*/M*），跳过"
     downstream = "".join(read(files[m]) for m in ("disclosure-architect", "patent-attorney-writer")
                          if m in files)
     if not downstream:
         return None, "无下游产出可扫，跳过"
-    missing = [c for c in cond_ids if c not in downstream]
+    missing = [c for c in cond_ids if not _mentions_id(downstream, c)]
     return (not missing), (
-        f"条件对账（回退·文本扫描）：二审 {len(cond_ids)} 条，下游未提及 {missing or '无'}")
+        f"条件对账（回退·定义式提取）：本轮 {len(cond_ids)} 条，下游未提及 {missing or '无'}")
 
 
 CHECKERS = {

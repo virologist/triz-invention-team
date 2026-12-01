@@ -104,18 +104,26 @@ SUMMARY_MUST_CONTAIN = {
 def _check_summary(out):
     """deliverable_summary 40-60 字符 + 必含元素（从信封 JSON 里取；WARN 级——格式偏离不阻断交付）。
 
+    契约公开位置（v2.18.0 修 D6）：`skills/agent-protocol/SKILL.md`「摘要长度契约」节
+    + 9 份成员 MD 的「回传信封」段。本函数只做机械判定，不再是契约的唯一藏身之处。
+
     返回 (ok, detail)；ok=False 时由 check_member 记入 info["summary_warn"]（不计入 issues）。
     R5（2026-11-07）：S5-4 规范 2026-10-15 才生效，此前产出按日期作用域豁免——
     历史 WARN 噪音淹没真违规，与 Batch4 检索渠道契约同用 _scoped 思路。
+    D6（v2.18.0）：原正则 `\\{[^{}]*"deliverable_summary"` 无法跨越 metrics/evidence
+    等前置嵌套对象的 `{` → 提取失败并报「未提取到」（假 WARN，非真违规）。改为平铺匹配。
     """
     # 日期作用域：task_id 日期早于规范生效日 → 豁免（登记但不告警格式问题）
     m_date = re.search(r'"task_id"\s*:\s*"T-(\d{8})', out)
     if m_date and m_date.group(1) < "20261015":
         return True, f"豁免（task 日期 {m_date.group(1)} 早于 S5-4 规范生效日 20261015）"
-    m = re.search(r"\{[^{}]*\"deliverable_summary\"\s*:\s*\"([^\"]+)\"", out, re.S)
+    m = re.search(r'"deliverable_summary"\s*:\s*"((?:[^"\\]|\\.)*)"', out)
     if not m:
         return False, "未提取到信封 deliverable_summary（可能为纯文本产出）"
-    s = m.group(1)
+    try:
+        s = json.loads('"' + m.group(1) + '"')
+    except Exception:  # noqa
+        s = m.group(1)
     n = len(s)
     mid = None
     ma = re.search(r"\"agent_id\"\s*:\s*\"([^\"]+)\"", out)
@@ -300,7 +308,16 @@ def _clean_for_forbidden_scan(text):
             in_appendix = False
         if in_appendix:
             continue
-        if re.search(r"禁用词机械自查|禁用词.*?自检", line):
+        # D4（v2.18.0）：与 run_regression.strip_selfcheck_lines 同步——
+        # 「模糊词检查（大约/左右/…）：零命中」这类自检节标题此前未被识别，
+        # 整节展示行进入禁词扫描 → 8 处假命中。
+        # 结构限定为「禁词族 + 8 字内 + 自查/检查/扫描/核验/清单」，
+        # 正文里的「权项零模糊用语命中」「经检查无禁用词」不会触发整节丢弃。
+        if re.search(
+            r"禁用词机械自查|禁用词.*?自检|"
+            r"(?:模糊词|模糊表述|模糊用语|禁用词|禁词).{0,8}(?:自查|检查|扫描|核验|清单)",
+            line,
+        ):
             in_selfcheck = True
         if in_selfcheck and re.match(r"^#{1,4}\s", line):
             in_selfcheck = False

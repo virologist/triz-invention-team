@@ -7,13 +7,15 @@
 
 ```
 tests/
-└── cases/
-    ├── workflow-a-01.task.md      # L2 全链路用例（发明想法→申请文件草稿）
-    ├── workflow-a-01.expected.json
-    ├── workflow-b-01.task.md      # L1 单成员用例（analyst·TRIZ矛盾建模）
-    ├── workflow-b-01.expected.json
-    ├── workflow-c-01.task.md      # L1 单成员用例（scout·三轮查新）
-    └── workflow-c-01.expected.json
+├── cases/
+│   ├── workflow-a-01.task.md      # L2 全链路用例（发明想法→申请文件草稿）
+│   ├── workflow-a-01.expected.json
+│   ├── workflow-b-01.task.md      # L1 单成员用例（analyst·TRIZ矛盾建模）
+│   ├── workflow-b-01.expected.json
+│   ├── workflow-c-01.task.md      # L1 单成员用例（scout·三轮查新）
+│   └── workflow-c-01.expected.json
+├── test_regression_judges.py      # 判据「能红三段式」验证台（v2.18.0 · D1–D6）
+└── test_vendor_core.py             # 联邦 shared-core 分发/防漂移门禁
 ```
 
 - `*.task.md`：固定任务包（作为 spawn 的 `--task-file`，四要素齐全）
@@ -57,18 +59,39 @@ python3 scripts/run_regression.py --case workflow-b-01 --dir outputs/regression-
 | type | 检查内容 |
 |---|---|
 | `task_package_elements` | 任务包四要素（objective/output_format/constraints/task_boundary）齐全 |
-| `envelope_required_fields` | 产出首个 JSON 信封含 6 必填（栈平衡提取，防嵌套误判） |
+| `envelope_required_fields` | 产出首个 JSON 信封含 6 必填（栈平衡提取）+ **schema 类型/范围校验**（v2.18.0 · D2） |
 | `envelope_agent_id` | 信封 agent_id 与成员一致 |
 | `min_count` | 某字段计数下限（如 directions ≥3、search_rounds ≥3） |
-| `forbidden_regex` | 模糊词零命中（自动剔除围栏代码块与自检清单行，防 failure-006 假阳性） |
+| `forbidden_regex` | 模糊词零命中（自动剔除围栏代码块 + 自检/模糊词展示行 + ≥2 禁词列举行，防 failure-006/D4 假阳性） |
 | `required_regex` | 必现串（如 `query_triz_matrix` + `退出码`，证明原理编号来自实跑） |
 | `min_chars` | 产出规模下限 |
 | `all_members_landed` | L2：6 成员全部落盘 |
 | `gates` | L2：`_VERIFY.md` 登记 G1-G5 |
-| `abstract_max_chars` | 撰写员摘要机械计量 ≤300 字（不得自评） |
+| `abstract_max_chars` | 撰写员**摘要正文**机械计量 ≤300 字（排除机械验证/核对块；容忍中文序号标题，D1） |
 | `budget` | 汇总 metrics.jsonl：token ≤120K、墙钟 ≤45min |
 | `no_fabrication_marker` | 信息性：统计「矩阵无推荐」等诚实降级标记（不判失败） |
-| `conditions_closed` | J2（v2.6.0）：二审条件清单逐条兑现对账——state.json conditions 键优先，回退为二审产出提取 K*/M* 编号扫下游命中 |
+| `conditions_closed` | J2（v2.6.0）：二审条件清单逐条兑现对账——state.json conditions 键优先，回退为**条件清单段内的定义式编号**（K1/K2…）扫下游命中；引用式编号（M*）不计（D5） |
+
+## 判据能红三段式（v2.18.0 · D1–D6）
+
+判据改动只证明「改完能绿」是不够的——必须同时证明旧判据**确实会错**、新判据**不放水**。
+`tests/test_regression_judges.py` 自包含构造最小 fixture（不依赖 `outputs/` 归档），
+对每个缺陷跑三段：
+
+| 段 | 语义 | 执行 |
+|---|---|---|
+| 段1 · 前态失准 | 旧版本（v2.17.0）对同一 fixture 给出**错误判定**（假红或假绿） | `--stage pre --ref <旧包根>` |
+| 段2 · 后态归正 | 新版本对同一 fixture 给出**正确判定** | `--stage post` |
+| 段3 · 后态不松 | 真违规样本在新判据下**仍判红**（防放水） | 随段2 同一矩阵 |
+
+```bash
+git worktree add --detach /tmp/triz-v2170 v2.17.0
+python3 tests/test_regression_judges.py --stage all --ref /tmp/triz-v2170
+# 16 项检查全部「实测=预期」→ exit 0
+```
+
+覆盖：D1 排版脱敏（4 项）· D2 信封类型/枚举（3 项）· D3 metrics 扩展（2 项）·
+D4 自检行清洗（2 项）· D5 条件编号收敛（2 项）· D6 摘要契约发布与提取（3 项）。
 
 ## 已知边界
 
