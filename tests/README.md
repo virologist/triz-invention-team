@@ -14,7 +14,7 @@ tests/
 │   ├── workflow-b-01.expected.json
 │   ├── workflow-c-01.task.md      # L1 单成员用例（scout·三轮查新）
 │   └── workflow-c-01.expected.json
-├── test_regression_judges.py      # 判据「能红三段式」验证台（v2.18.0 · D1–D6）
+├── test_regression_judges.py      # 判据「能红三段式」验证台（v2.19.0 · D1–D10 · 20 项）
 └── test_vendor_core.py             # 联邦 shared-core 分发/防漂移门禁
 ```
 
@@ -72,7 +72,7 @@ python3 scripts/run_regression.py --case workflow-b-01 --dir outputs/regression-
 | `no_fabrication_marker` | 信息性：统计「矩阵无推荐」等诚实降级标记（不判失败） |
 | `conditions_closed` | J2（v2.6.0）：二审条件清单逐条兑现对账——state.json conditions 键优先，回退为**条件清单段内的定义式编号**（K1/K2…）扫下游命中；引用式编号（M*）不计（D5） |
 
-## 判据能红三段式（v2.18.0 · D1–D6）
+## 判据能红三段式（v2.19.0 · D1–D10，20 项）
 
 判据改动只证明「改完能绿」是不够的——必须同时证明旧判据**确实会错**、新判据**不放水**。
 `tests/test_regression_judges.py` 自包含构造最小 fixture（不依赖 `outputs/` 归档），
@@ -80,18 +80,33 @@ python3 scripts/run_regression.py --case workflow-b-01 --dir outputs/regression-
 
 | 段 | 语义 | 执行 |
 |---|---|---|
-| 段1 · 前态失准 | 旧版本（v2.17.0）对同一 fixture 给出**错误判定**（假红或假绿） | `--stage pre --ref <旧包根>` |
+| 段1 · 前态失准 | 旧版本对同一 fixture 给出**错误判定**（假红或假绿） | `--stage pre --ref <旧包根>` |
 | 段2 · 后态归正 | 新版本对同一 fixture 给出**正确判定** | `--stage post` |
 | 段3 · 后态不松 | 真违规样本在新判据下**仍判红**（防放水） | 随段2 同一矩阵 |
 
 ```bash
-git worktree add --detach /tmp/triz-v2170 v2.17.0
-python3 tests/test_regression_judges.py --stage all --ref /tmp/triz-v2170
-# 16 项检查全部「实测=预期」→ exit 0
+git worktree add --detach /tmp/triz-v2180 v2.18.0
+python3 tests/test_regression_judges.py --stage all --ref /tmp/triz-v2180
+# 20 项检查全部「实测=预期」→ exit 0
 ```
 
-覆盖：D1 排版脱敏（4 项）· D2 信封类型/枚举（3 项）· D3 metrics 扩展（2 项）·
-D4 自检行清洗（2 项）· D5 条件编号收敛（2 项）· D6 摘要契约发布与提取（3 项）。
+覆盖（20 项）：
+
+| 缺陷组 | 项数 | 覆盖内容 |
+|---|---|---|
+| D1 | 4 | 排版脱敏（中文序号标题 / 无加粗标记 / 摘要 420 字真违规 / 权项含禁词真违规） |
+| D2 | 3 | 信封类型与枚举（confidence 0.82 假绿 / 82 合规 / status=completed 违规） |
+| D3 | 2 | metrics 扩展（自定义键应接受 / duration_source 枚举仍须约束） |
+| D4 | 2 | 自检行清洗（自检行不得自我触发 / 正文真违规仍命中） |
+| D5 | 2 | 条件编号收敛（引用式编号不计入 / 未提及已定义条件须判红） |
+| D6 | 3 | 摘要契约发布与提取（嵌套对象在前 / 超长仍 WARN / 契约落在 SKILL.md + 9 份成员 MD） |
+| **D7** | 1 | **state_store.resume 在 verdicts 标量形态（真实归档写法）下不得崩溃** |
+| **D8** | 1 | **禁词真源解析失败必须 fail-closed（不得零禁词放行）** |
+| **D9** | 1 | **state_store.py 必须被 self_gate 门禁清单收录（子命令形态漏挂）** |
+| **D10** | 1 | **KNOWN_AGENTS 白名单须覆盖 plugin.json 声明的全部成员** |
+
+D7–D10 为 v2.19.0 新增（基于 L2 真实运行数据的系统性诊断），段1 取证结果：
+`CRASH` / `FAILOPEN` / `MISSING` / `INCOMPLETE` —— 四项在修复前均命中错误判定。
 
 ## 已知边界
 

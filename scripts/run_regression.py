@@ -671,14 +671,15 @@ def load_task_id_pattern():
     CYCLE-1 · S-E51（真源唯一化）：此前读不到 schema 时**静默回退到保底字面量**
     `^T-[0-9]{8}-[A-Za-z0-9]{1,8}$` —— 该字面量是 schema pattern 的**第二份真源**，
     schema 改了不跟随 → 契约漂移静默发生（当前恰好相同，纯属巧合）。
-    现改为：读不到 schema → **直接抛错**（fail loud，不静默降级）。
-    schema 是入库文件，缺失属仓库损坏，必须显式失败而非用猜测值继续。
+
+    v2.19.0（D12）：此前实现与本 docstring **自相矛盾** —— docstring 承诺「读不到
+    schema → 直接抛错（fail loud，不静默降级）」，代码却 `except Exception: fp =
+    <手抄硬编码 path>` 后继续用猜测值跑（注释还自称 fail loud）。
+    两种行为都不对：抛错则无法在缺模块的独立部署形态下运行；静默猜测则违背承诺。
+    修法：**删除手抄 path 这一第二真源**，直接按包内相对路径读 schema；
+    读不到就抛错（与 docstring 承诺一致），不再猜。
     """
-    try:
-        import agent_ci_gate as ACG
-        fp = str(ACG.ENVELOPE_SCHEMA_PATH)
-    except Exception:
-        fp = os.path.join(PKG, "skills", "agent-protocol", "result_envelope.schema.json")
+    fp = os.path.join(PKG, "skills", "agent-protocol", "result_envelope.schema.json")
     with open(fp, encoding="utf-8") as f:
         d = json.load(f)
     pat = d.get("properties", {}).get("task_id", {}).get("pattern")

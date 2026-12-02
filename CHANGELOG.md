@@ -2,6 +2,86 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.19.0] - 2026-12-02
+
+> **基于 L2 真实运行数据（outputs/regression-rerun-20261201/a01，6 成员实跑）的系统性诊断，
+> 根治 4 项门禁假绿/崩溃缺陷（D7–D10）**。全部改动配「能红三段式」验证台
+> （`tests/test_regression_judges.py`，**20 项**：原 16 项 + 本次新增 4 项，
+> 段1 对 v2.18.0 取证命中错误判定 / 段2 当前包归正 / 真违规仍红）。
+>
+> 诊断依据：两名独立审计员分别审「角色边界·协作机制·决策质量」与
+> 「功能覆盖度·性能瓶颈·典型失效」，全部论断经**本地实测复核**后才采信；
+> 未实测的推断一律标【推断】并列入待审清单。
+
+### Fixed（修复）
+
+- **D7【严重】断点续跑在唯一真实归档上崩溃**（`scripts/state_store.py`）。
+  `cmd_resume()` 直接 `v.get('examiner', {}).get('result')`，而真实归档
+  （`outputs/regression-rerun-20261201/a01/state.json`）的 `verdicts` 写成**标量字符串**
+  （`"yellow"` / `"conditional"`），与 `STATE_TEMPLATE` 的嵌套 dict 定义不符 →
+  `AttributeError: 'str' object has no attribute 'get'`。
+  **本仓唯一的真实运行归档无法 resume = 断点续接这一核心卖点在生产路径不可用。**
+  修法：新增 `verdict_slot()` 归一读侧（dict / 标量双形态），**只读侧兼容、不改写历史归档**。
+  修复后 resume 正常输出「一审裁决：yellow / 二审表态：conditional」及 7 条未闭合条件。
+  新增自测探针「verdicts 标量形态兼容」——回退修复即转红（判别力已验证）。
+- **D8【严重】禁词真源解析失败 → 契约门禁 fail-open**（`scripts/contract_enforce.py`）。
+  `_load_frontmatter_forbidden()` 失败时 `forbidden=[]`，该成员**零禁词检查**；
+  此前仅在文本分支 print ⚠️ 告警（JSON 分支连告警都没有），且**不置 `all_ok=False`**
+  → 某成员 frontmatter 被改坏（缩进/YAML 写法变化）时，该成员禁词门禁完全失效而门禁仍绿。
+  修法：解析失败即 **fail-closed 判红**（`check_member()` 内置防线 + main 批量路径双保险），
+  JSON 分支同样登记失败项。实测：破坏 evidence-curator 的 `forbidden_phrases`
+  → `contract_enforce --self-test` RC=1、`self_gate` RC=1；还原后均 RC=0。
+- **D9【中】`state_store.py` 自测从未被门禁清单收录**（`scripts/self_gate.py`）。
+  `discover_selftest_scripts()` 以 `--help` 输出是否含 `--self-test`（双横线）判据，
+  而 `state_store.py` 用**子命令形态** `self-test`（单横线）→ 既不在 discovered 集合、
+  也不在清单收录集合里，**双向差集恒为空 → 漏挂不可见**（`evolution_log.py` 同为子命令形态，
+  只是被显式挂了清单，修复只做了一例）。修法：判据同时接受两种形态
+  （实测发现数 14 → 15），并把 `state_store.py` 正式挂进 GATES 清单
+  → **self_gate 由 18/18 提升为 19/19**。
+- **D10【中】`KNOWN_AGENTS` 白名单未随 C14 扩员同步**（`scripts/agent_ci_gate.py`）。
+  白名单仍是 7 个 ID（C14 已扩至 9 名 memberAgents + 主理人 = 10），
+  3 名新成员（evidence-curator / quality-diagnostician / knowledge-steward）不在其中
+  → agent_id 与文件名 sender 不一致时判据落到「未知 agent」分支，
+  而巧合条件下（agent_id==sender）又恒不报 → **判别力缺口**。
+  修法：白名单补齐至 10，并新增**双向差集探针**（白名单 ⊇ plugin.json 声明 ∪ 主理人，
+  且不残留已删成员）——防下次扩员再漏同步。
+- **D11【中】契约自测在基线样本缺失时静默跳过**（`scripts/contract_enforce.py`）。
+  自测2（L2 真实样本回归）在 `tests/baselines/l2-full-a01/T-20261015-A07__*.md`
+  缺失时只 print「⚠️ 无实测样本·跳过」且不置 `ok_all=False`
+  → 唯一的真实产出回归锚若被移走/改名，契约自测仍 RC=0（实测已复现）。
+  修法：样本缺失即**判红**（fail-closed，样本是「真源禁词在实际产出上是否生效」的唯一证据锚）。
+- **D12【低】`run_regression` 的 fail-loud 承诺与实现自相矛盾**（`scripts/run_regression.py`）。
+  `load_task_id_pattern()` 的 docstring 明写「读不到 schema → 直接抛错（fail loud，不静默降级）」，
+  实现却是 `except Exception: fp = <手抄硬编码 path>` 后继续用猜测值跑（注释还自称 fail loud）。
+  修法：**删除手抄 path 这一第二真源**，直接按包内相对路径读 schema，读不到即抛错
+  （与承诺一致，不再猜）。
+- **D13【低】`harness.py` 内嵌 `GATE_ALIASES` 手抄副本**（`scripts/harness.py`）。
+  `state_store` 不可用时回退到 5 行手抄别名表，与唯一真源并存 → 真源改了手抄没改时
+  门禁真值判错（恒 FAIL 或恒 PASS）。修法：改为 **fail-closed**——
+  拿不到唯一真源就不判门禁真值，登记 UNVERIFIED，**绝不猜**。
+- **D14【低】清理两处零调用死码**（`scripts/contract_enforce.py`）。
+  删除 `_is_exempt()`（全仓 grep 零调用方）与 `for issue in []: pass`（空转循环）。
+  **注**：`EXEMPT_MARKERS` 常量保留未删——它是**功能缺口**而非废码
+  （成员标注 `[实测]` / `[INFERRED]` 仍被判红，而该标注在
+  `docs/CONTRACT_ENFORCEMENT.md:69` 与 `skills/triz-matrix/SKILL.md:61` 中是明确的成员契约），
+  属**语义判断**（标注后该行是否整体豁免？）→ 列待审清单 L-1，不在本次直接修。
+
+### Changed（变更）
+- `tests/test_regression_judges.py`：「能红三段式」验证台由 16 项扩至 **20 项**，
+  新增 D7–D10 四条（段1 对 v2.18.0 worktree 取证 / 段2 当前包求值）。
+  段1 实测：D7 `CRASH`、D8 `FAILOPEN`、D9 `MISSING`、D10 `INCOMPLETE`
+  —— 四项在修复前均命中**错误判定**，证明判据确实能红。
+- 版本号 2.18.0 → **2.19.0**（5 个版本位同步，`version_consistency.py` PASS）。
+
+### Verified（验证）
+- `self_gate.py`：**19/19 通过**（原 18 项 + 新增 state_store 挂载）
+- `tests/test_regression_judges.py --stage post`：**20/20 符合预期**（原 16 + 新增 4）
+- `tests/test_regression_judges.py --stage pre --ref <v2.18.0 worktree>`：新增 4 项全部命中旧版错误判定
+- `tests/test_vendor_core.py`：**6/6 通过**
+- 真实归档回归 `workflow-a-01`：6/7 PASS（A7 诚实登记 FAIL 不变——未为跑绿虚报）
+- 基线回归：`l2-full-a01` **7/7**、`l1-analyst-b01` 7/8（1 INFO）
+- `compileall` 全部通过；AST 扫描无未使用导入；无裸 except
+
 ## [2.18.0] - 2026-11-30
 
 > **TRIZ 多 agent spawn 重跑（C22）暴露的 6 项判据缺陷 D1–D6 全数修复**。

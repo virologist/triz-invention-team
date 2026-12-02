@@ -1,7 +1,7 @@
 {
   "case_id": "workflow-b-01",
   "run_dir": "tests/baselines/l1-analyst-b01",
-  "checked_at": "2026-11-09T12:39:31.689456",
+  "checked_at": "2026-12-02T20:07:16.991033",
   "total": 8,
   "passed": 7,
   "failed": 0,
@@ -17,7 +17,7 @@
       "id": "A2",
       "type": "envelope_required_fields",
       "pass": true,
-      "detail": "全部信封 6 必填齐全"
+      "detail": "全部信封 6 必填齐全 + schema 校验通过"
     },
     {
       "id": "A3",

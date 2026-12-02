@@ -67,6 +67,8 @@ GATES = [
      "退出码语义 + split 死参数 + 基线分离"),
     ("台账校验器判别力", "evolution_log.py", ["self-test"],
      "validate_rows 唯一真源 + 7 类判据探针"),
+    ("状态机持久化判别力", "state_store.py", ["self-test"],
+     "断点续接状态机：verdicts 双形态兼容 + 点路径赋值 + 门禁别名归一"),
     ("TRIZ 权威数据", "verify_triz_data.py", ["--strict"],
      "矩阵/参数/中文表/锚点复算"),
     ("宿主门禁接入", "install_gate_hooks.py", ["--self-test"],
@@ -151,13 +153,20 @@ def main_gates(as_json=False):
 
 
 def discover_selftest_scripts():
-    """机械发现**所有**接受 `--self-test` 的脚本（用于双向差集）。
+    """机械发现**所有**接受自测入口的脚本（用于双向差集）。
 
     S-E69（第5轮 C4 再诊断实测）：原 --self-test 只校验「清单里的脚本存在」
     （单向），实测注入一个带 --self-test 的新脚本 `__canary_gate.py` 后，
     self_gate --self-test 仍 RC=0、输出完全不提 canary → **漏挂不会被发现**。
     这与第4轮 S-E54 的「契约手抄无机械校验」同型，解法同为双向差集。
-    注：以 `--help` 输出是否含 `--self-test` 作为判据（不 import、不执行主流程）。
+    注：以 `--help` 输出是否含自测入口作为判据（不 import、不执行主流程）。
+
+    v2.19.0（D9）：判据此前只看 `--self-test`（双横线），**漏掉子命令形态**
+    `self-test`（单横线）——`state_store.py:372` 用的是子命令形态，因此既不在
+    discovered 集合、也不在清单收录集合里，**双向差集恒为空 → 漏挂不可见**
+    （实测确认：全仓发现 14 个 / 清单收录 14 个 / 差集为空，但 state_store
+    的状态机改坏不报）。`evolution_log.py` 同样用子命令，只是被显式挂了清单。
+    修法：判据同时接受 `--self-test` 与 `self-test` 两种形态。
     """
     import glob
     found = set()
@@ -167,7 +176,9 @@ def discover_selftest_scripts():
             continue  # 自身是汇总入口，不是被汇总的门禁
         p = subprocess.run([sys.executable, path, "--help"],
                            capture_output=True, text=True)
-        if "--self-test" in (p.stdout + p.stderr):
+        text = p.stdout + p.stderr
+        # 双形态判据：`--self-test`（选项）与 `self-test`（子命令）
+        if "--self-test" in text or "self-test" in text:
             found.add(name)
     return found
 

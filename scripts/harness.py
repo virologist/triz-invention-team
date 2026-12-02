@@ -141,20 +141,29 @@ def checks_common(run_dir, stage):
                         "state.json 缺失或不可读，门禁真值无法机械判定",
                         os.path.relpath(state_p, PKG), False))
     else:
+        # v2.19.0（D10）：state_store 不可用时**不再手抄别名表**。
+        # 此前 except 分支内嵌一份 GATE_ALIASES 手抄副本（与 state_store.py 的
+        # 唯一真源并存）→ 真源改了手抄没改时，门禁真值判错（恒 FAIL 或恒 PASS）。
+        # 修法：fail-closed —— 拿不到唯一真源就不判门禁真值，登记 UNVERIFIED，
+        # 由调用方按「未验证」处理；绝不猜。
         try:
             import state_store as SS
             aliases = SS.GATE_ALIASES
-        except Exception:
-            aliases = {"G1": "search_3rounds_complete", "G2": "trinity_verdict_pass",
-                       "G3": "c1_c8_confirmed", "G4": "disclosure_gap_scan",
-                       "G5": "g5_format_compliant"}
-        gates = state.get("gates", {}) or {}
-        for i in range(1, 6):
-            key = aliases["G%d" % i]
-            val = gates.get(key)
-            ok = (val is True)
-            out.append(("G%d-state-truth" % i, "AUTO_PASS" if ok else "FAIL",
-                        "%s = %r" % (key, val), os.path.relpath(state_p, PKG), False))
+        except Exception as e:  # noqa: BLE001 —— 唯一真源不可达属 fail-closed 路径
+            for i in range(1, 6):
+                out.append(("G%d-state-truth" % i, "UNVERIFIED",
+                            "state_store 不可用（%s），门禁别名真源不可达 → 不猜、不判真值"
+                            % type(e).__name__,
+                            os.path.relpath(state_p, PKG), False))
+            aliases = None
+        if aliases is not None:
+            gates = state.get("gates", {}) or {}
+            for i in range(1, 6):
+                key = aliases["G%d" % i]
+                val = gates.get(key)
+                ok = (val is True)
+                out.append(("G%d-state-truth" % i, "AUTO_PASS" if ok else "FAIL",
+                            "%s = %r" % (key, val), os.path.relpath(state_p, PKG), False))
 
         # 证据路径必须真实存在（S-E02：文件缺失 = 视为未查新）
         ev = state.get("evidence", {}) or {}

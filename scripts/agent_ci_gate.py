@@ -52,11 +52,19 @@ def _load_schema(path: Path):
         print(f"  ❌ schema 载入失败 {path}: {e}")
         return None
 
-# 已知7代理ID（白名单）
+# 已知代理ID白名单（v2.19.0 D13：由 7 补齐至 10）
+# 此前 C14 扩员至 9 名 memberAgents 后此表未同步（仍是 7 个），导致 3 名新成员
+#   evidence-curator / quality-diagnostician / knowledge-steward
+# 不在白名单内 → agent_id 与文件名 sender 不一致时判据走到"未知 agent"分支，
+# 而巧合条件下（agent_id==sender）又恒不报 → 白名单缺失 = 判别力缺口。
+# 真源 = plugin.json teamInfo.memberAgents（9）+ 主理人（1）；此处为运行时快照，
+# 由 agent_ci_gate --self-test 的白名单覆盖探针与 plugin.json 做双向差集校验。
 KNOWN_AGENTS = {
     "contradiction-analyst", "patent-search-scout", "patent-examiner-sim",
     "disclosure-architect", "patent-attorney-writer",
-    "second-opinion-reviewer", "triz-invention-team-team-lead",
+    "second-opinion-reviewer", "evidence-curator",
+    "quality-diagnostician", "knowledge-steward",
+    "triz-invention-team-team-lead",
 }
 
 # 历史归档边界：2026-09-03前归档标记为legacy（pre-v2.0无信封）
@@ -410,6 +418,30 @@ def self_test_schemas(schema: dict) -> bool:
         print("  ❌ self-test: duration_source 非法值未被检出")
         return False
     print("  ✅ self-test: 墙钟 WARN 双向断言通过（缺墙钟→WARN / 完整→放行 / 非法口径→WARN）")
+
+    # ── v2.19.0 D13：KNOWN_AGENTS 白名单双向差集（防扩员漏同步）───────────────
+    # 此前白名单是 7 个硬编码常量，C14 扩员至 9 名 memberAgents 后未同步 →
+    # 3 名新成员不在白名单，判别力出现缺口（详见 KNOWN_AGENTS 注释）。
+    # 探针：白名单 ⊇ plugin.json teamInfo.memberAgents ∪ {主理人}，且不残留已删成员。
+    try:
+        pkg_root = Path(__file__).resolve().parent.parent
+        pj = json.loads((pkg_root / ".codebuddy-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        declared = set(pj.get("teamInfo", {}).get("memberAgents") or [])
+        lead = pj.get("agentName") or ""
+        if lead:
+            declared.add(lead)
+        missing = declared - KNOWN_AGENTS
+        extra = KNOWN_AGENTS - declared
+        if missing:
+            print(f"  ❌ self-test: KNOWN_AGENTS 漏成员（plugin.json 已声明但不在白名单）：{sorted(missing)}")
+            return False
+        if extra:
+            print(f"  ❌ self-test: KNOWN_AGENTS 残留已删成员（白名单有但 plugin.json 无）：{sorted(extra)}")
+            return False
+        print(f"  ✅ self-test: KNOWN_AGENTS 白名单双向差集为空（{len(KNOWN_AGENTS)} 个 ID 与 plugin.json 一致）")
+    except Exception as e:  # noqa: BLE001 —— 探针读不到真源即判失败（fail-closed），不静默跳过
+        print(f"  ❌ self-test: KNOWN_AGENTS 白名单差集探针异常：{type(e).__name__}: {e}")
+        return False
     return True
 
 

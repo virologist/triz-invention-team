@@ -1,7 +1,7 @@
 {
   "case_id": "workflow-a-01",
   "run_dir": "tests/baselines/l2-full-a01",
-  "checked_at": "2026-11-09T12:39:31.418405",
+  "checked_at": "2026-12-02T20:07:17.134607",
   "total": 7,
   "passed": 7,
   "failed": 0,
@@ -29,7 +29,7 @@
       "id": "A4",
       "type": "abstract_max_chars",
       "pass": true,
-      "detail": "摘要 258 字符（≤300）"
+      "detail": "摘要正文 258 字符（≤300，已排除机械验证/核对块）"
     },
     {
       "id": "A5",
@@ -47,7 +47,7 @@
       "id": "A7",
       "type": "conditions_closed",
       "pass": true,
-      "detail": "条件对账（回退·文本扫描）：二审 14 条，下游未提及 无"
+      "detail": "条件对账（回退·定义式提取）：本轮 10 条，下游未提及 无"
     }
   ],
   "verdict": "PASS"

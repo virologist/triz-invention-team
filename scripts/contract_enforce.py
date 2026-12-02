@@ -269,13 +269,14 @@ def _context_exempt(match, text):
     return False, None
 
 
-def _is_exempt(context):
-    """检查一段文本上下文是否含豁免标记或豁免词"""
-    if any(m in context for m in EXEMPT_MARKERS):
-        return True
-    if any(w in context for w in EXEMPT_WORDS):
-        return True
-    return False
+# v2.19.0（D14）：`_is_exempt(context)` 已删除——全仓 grep 确认**零调用方**，
+#   其依赖的 EXEMPT_MARKERS 因此从未生效（成员标注 [实测]/[INFERRED] 仍被判红）。
+#   这是**功能缺口**而非纯废码：EXEMPT_MARKERS 在 docs/CONTRACT_ENFORCEMENT.md:69
+#   与 skills/triz-matrix/SKILL.md:61 中被明确规定为成员契约（降级登记标记）。
+#   但接入豁免属**语义判断**（[INFERRED] 标注后该行是否整体豁免？），
+#   影响面需真实产出验证，故**不在本次直接修**——列入待审清单 L-1。
+#   本次仅删除零调用的死函数，避免留下"看起来在豁免、实际不豁免"的误导。
+#   EXEMPT_MARKERS / EXEMPT_WORDS 常量保留（待审项 L-1 要用）。
 
 
 def _clean_for_forbidden_scan(text):
@@ -478,6 +479,13 @@ def check_member(member_id, output_text):
 
     issues = []
     info = {"member": member_id, "forbidden_hits": [], "verification_results": [], "summary_warn": []}
+
+    # v2.19.0（D8）：禁词真源解析失败 → 禁词检查零覆盖 = fail-open。
+    # 在函数内置防线（不只依赖 main 的批量路径），保证任何调用方都拿不到假绿。
+    if c.get("source_error"):
+        issues.append(f"禁词真源解析失败：{c['source_error']}（禁词检查未生效，判红）")
+        info["source_error"] = c["source_error"]
+        return False, issues, info
 
     # 0) deliverable_summary 格式检查（WARN 级 · 修 S-M1）——不进 issues，不阻断，只登记
     sok, sdetail = _check_summary(output_text)
@@ -693,7 +701,13 @@ def main():
             if not passed:
                 ok_all = False
         else:
-            print("== 自测2：⚠️ 无实测样本·跳过 ==")
+            # v2.19.0（D11）：基线样本缺失 → **判红**，不再静默跳过。
+            # 此前只 print "无实测样本·跳过" 且不置 ok_all=False → 唯一的真实产出
+            # 回归样本若被移走/改名，契约自测仍 RC=0（实测已复现）。
+            # 样本是"真源禁词在实际产出上是否生效"的唯一证据锚，缺锚 = 无法判定。
+            print("== 自测2：❌ 无实测样本（L2 基线缺失）→ 判红 ==")
+            print(f"    期望路径：{test_file}")
+            ok_all = False
 
         # ── 自测3：CONTEXT_EXEMPT 双向断言（R1 · 2026-11-07，D7-1 回归防线）─────────
         # 豁免样本必须放行（防"惩罚诚实"——效果显著附实测数据是合规表达）；
@@ -815,6 +829,23 @@ def main():
 
     all_ok = True
     results = []
+    # v2.19.0（D8）：真源解析失败 → 该成员禁词**完全失效**，属 fail-open。
+    # 此前只在文本分支 print ⚠️ 告警（JSON 分支连告警都没有），且不置 all_ok=False
+    # → 某成员 frontmatter 被改坏时，该成员零禁词检查而门禁仍绿（实测已复现）。
+    # 契约门禁必须 fail-closed：解析失败即判红，与 check_member 的判红同权。
+    source_errors = [(mid, CONTRACTS[mid].get("source_error"))
+                     for mid in MEMBER_IDS if CONTRACTS[mid].get("source_error")]
+    for mid, err in source_errors:
+        all_ok = False
+        results.append({
+            "member": mid,
+            "file": "(frontmatter)",
+            "passed": False,
+            "issues": [f"真源解析失败：{err}"],
+            "forbidden_hits": [],
+            "source_error": err,
+        })
+
     for mid, fp in targets:
         text = fp.read_text(encoding="utf-8")
         passed, issues, info = check_member(mid, text)
@@ -827,15 +858,17 @@ def main():
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=2))
     else:
-        # 真源解析失败必须显式告警（不静默吞错）
-        for mid in MEMBER_IDS:
-            if CONTRACTS[mid].get("source_error"):
-                print(f"⚠️  {mid} frontmatter 禁词表解析失败: {CONTRACTS[mid]['source_error']}（forbidden 未生效）")
+        # 真源解析失败必须显式告警（不静默吞错）+ 计入失败（fail-closed）
+        for mid, err in source_errors:
+            print(f"❌ {mid} frontmatter 禁词表解析失败: {err}（forbidden 未生效 → 判红）")
         for r in results:
+            if r.get("source_error"):
+                continue  # 已在上方单独打印
             icon = "✅" if r["passed"] else "❌"
             print(f"{icon} {r['member']:30s} {Path(r['file']).name}")
-            for issue in []:  # 不打印 issues（太冗）；只打印 hits
-                pass
+            # v2.19.0（D14）：删除空转 for 循环（原 `for issue in []: pass`）。
+            #   注释自认"不打印 issues（太冗）"——空循环不产生任何效果，纯误导性死码。
+            #   需要打印 issues 时用 info["issues"]（结构化结果已含）。
             for h in r["forbidden_hits"]:
                 print(f"    🚫 FORBIDDEN  {h['context']}")
             if args.llm_review:

@@ -93,6 +93,29 @@ STATE_TEMPLATE = {
 
 LOOPBACK_MAX = 2               # S-E10：全局回流上限，超限升级 L4 用户裁决
 
+
+def verdict_slot(v, name):
+    """读取 verdicts.<name>，统一归一为 (result, score, confidence) 三元组。
+
+    v2.19.0（D7 修复）：真实归档（outputs/regression-rerun-20261201/a01/state.json）
+    的 verdicts 写成**标量字符串**（"yellow" / "conditional"），而 STATE_TEMPLATE
+    定义的是嵌套 dict（{"result":..., "score":..., "confidence":...}）。
+    cmd_resume 此前直接 `v.get('examiner', {}).get('result')` → 标量形态下
+    AttributeError: 'str' object has no attribute 'get' —— **断点续跑在本仓唯一
+    一份真实运行归档上直接崩溃**。
+
+    兼容语义（只读侧收敛，不静默改写历史归档）：
+      - dict 形态 → (result, score, confidence) 三个子键
+      - 标量形态 → (标量值, None, None)：标量按裁决结论理解，score/confidence 无对应值
+      - 其他形态（None/数字/列表）→ (None, None, None)，不抛异常
+    """
+    slot = v.get(name) if isinstance(v, dict) else None
+    if isinstance(slot, dict):
+        return (slot.get("result"), slot.get("score"), slot.get("confidence"))
+    if isinstance(slot, (str, int, float, bool)):
+        return (slot, None, None)
+    return (None, None, None)
+
 PHASE_NEXT = {
     0: "Phase 1: TRIZ问题建模（contradiction-analyst）",
     1: "Phase 2: 原理引导与创意生成（contradiction-analyst）",
@@ -236,10 +259,13 @@ def cmd_resume(args):
     # S-E18：查新未完成时禁止推进 Phase 4/5（机械拦截，非散文）
     if phase >= 3 and not g.get("search_3rounds_complete"):
         print("   ⛔ 阻断：三轮查新未完成（G1=false），禁止进入 Phase 4/5；须重跑 R1-R3")
-    print(f"   一审裁决：{v.get('examiner', {}).get('result') or '未产出'}"
-          f"（score={v.get('examiner', {}).get('score')}）")
-    print(f"   二审表态：{v.get('second_opinion', {}).get('result') or '未产出'}"
-          f"（score={v.get('second_opinion', {}).get('score')}）")
+    # v2.19.0（D7）：verdicts 兼容 dict / 标量两种落盘形态，避免真实归档上崩溃
+    ex_result, ex_score, _ex_conf = verdict_slot(v, "examiner")
+    so_result, so_score, _so_conf = verdict_slot(v, "second_opinion")
+    print(f"   一审裁决：{ex_result or '未产出'}"
+          f"（score={ex_score}）")
+    print(f"   二审表态：{so_result or '未产出'}"
+          f"（score={so_score}）")
     if open_conds:
         print(f"   ⚠ 二审条件未关闭 {len(open_conds)} 项：{open_conds}（进 Phase 5 前须兑现或登记待办）")
     print(f"   重试计数：{state.get('retry_counts') or '{}'}")
@@ -341,6 +367,26 @@ def cmd_self_test(args):
                     and state["metrics"]["loopback_count"] == 1)
         print(f"  {'✅' if reset_ok else '❌'} reset_for_rework：phase=2/查新清零/G全false/回流+1")
         ok &= reset_ok
+        # 7) v2.19.0（D7）：verdicts 标量形态兼容 —— 真实归档写标量字符串，
+        #    此前 cmd_resume 直接 .get().get() → AttributeError 崩溃。
+        #    探针：把 verdicts 改写成标量后 resume 必须仍 RC=0 且能读出裁决值。
+        scalar_ok = True
+        try:
+            st, _ = load_state(td)
+            st["verdicts"] = {"examiner": "yellow", "second_opinion": "conditional"}
+            with open(state_path(td), "w", encoding="utf-8") as f:
+                json.dump(st, f, ensure_ascii=False, indent=2)
+            r = subprocess_run([sys.executable, os.path.abspath(__file__), "resume", "--run-dir", td])
+            scalar_ok = (r == 0)
+            res, _, _ = verdict_slot(st.get("verdicts", {}), "examiner")
+            scalar_ok = scalar_ok and res == "yellow"
+            res2, _, _ = verdict_slot(st.get("verdicts", {}), "second_opinion")
+            scalar_ok = scalar_ok and res2 == "conditional"
+        except Exception as e:  # noqa: BLE001 —— 探针内部异常即判失败，不得掩盖
+            scalar_ok = False
+            print(f"     探针异常: {type(e).__name__}: {e}")
+        print(f"  {'✅' if scalar_ok else '❌'} verdicts 标量形态兼容（resume 不崩溃）")
+        ok &= scalar_ok
     print("self-test ✅" if ok else "self-test ❌")
     return 0 if ok else 1
 

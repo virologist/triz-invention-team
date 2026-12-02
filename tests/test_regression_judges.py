@@ -225,6 +225,144 @@ def doc_has_contract(ref):
     return in_skill and len(covered) == len(agents) and len(agents) >= 9
 
 
+# ── v2.19.0 D7–D10 的求值器（本次四项修复的能红验证）────────────────────────
+# 段1 对 v2.18.0 worktree 取证（修复前状态），段2 对当前包求值（修复后状态）。
+
+def _run_in_pkg(ref, code, timeout=120):
+    """在指定包根的 scripts/ 下执行一段 python，返回 (rc, stdout, stderr)"""
+    p = subprocess.run([sys.executable, "-c", code],
+                       capture_output=True, text=True, timeout=timeout,
+                       cwd=os.path.join(ref, "scripts"))
+    return p.returncode, p.stdout, p.stderr
+
+
+def d7_resume_verdict(ref):
+    """D7：state_store.resume 在 verdicts 标量形态的真实归档上是否崩溃。
+
+    返回 'CRASH'（AttributeError/非零退出）/ 'OK'（正常打印且读出裁决值）。
+    段1 期望 CRASH（修复前必崩）→ 段2 期望 OK。
+    """
+    run_dir = os.path.join(tempfile.mkdtemp(prefix="d7-"), "run")
+    os.makedirs(run_dir, exist_ok=True)
+    state = {
+        "schema_version": "1.2.0", "task_id": "T-20261201-A01", "phase": 5,
+        "search_rounds": 3,
+        "verdicts": {"examiner": "yellow", "second_opinion": "conditional"},
+        "gates": {"search_3rounds_complete": True, "trinity_verdict_pass": True,
+                  "c1_c8_confirmed": True, "disclosure_gap_scan": True,
+                  "g5_format_compliant": True},
+        "conditions": {"K1": True}, "evidence": {}, "retry_counts": {},
+        "confirmed_items": {}, "conflicts": [],
+        "metrics": {"total_duration_ms": 0, "total_duration_ms_wall": 0,
+                    "agent_calls": 0, "duration_source": "lead_measured",
+                    "loopback_count": 0},
+        "history": [], "updated_at": "2026-12-01T13:58:31",
+    }
+    with open(os.path.join(run_dir, "state.json"), "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False)
+    p = subprocess.run(
+        [sys.executable, os.path.join(ref, "scripts", "state_store.py"),
+         "resume", "--run-dir", run_dir],
+        capture_output=True, text=True)
+    if p.returncode != 0 or "Traceback" in p.stderr:
+        return "CRASH"
+    if "一审裁决：yellow" in p.stdout:
+        return "OK"
+    return "BADOUTPUT"
+
+
+def d8_forbidden_source_verdict(ref):
+    """D8：frontmatter 禁词真源解析失败时，契约门禁是否 fail-closed。
+
+    返回 'FAILCLOSED'（判红/非零退出）/ 'FAILOPEN'（静默放行/零退出）。
+    段1 期望 FAILOPEN → 段2 期望 FAILCLOSED。
+    做法：把 package 内某成员 MD 的 forbidden_phrases 列表破坏（移出列表项），
+    在**副本**上做（不污染真源包），跑 contract_enforce --self-test 看退出码。
+    """
+    tmp_pkg = tempfile.mkdtemp(prefix="d8-pkg-")
+    try:
+        # 复制被破坏的成员 MD 到临时包 —— 但 contract_enforce 读的是自身包根，
+        # 故改为：直接在临时包根建最小骨架，调用其 contract_enforce 解析真实 MD。
+        src_agents = os.path.join(ref, "agents")
+        dst_agents = os.path.join(tmp_pkg, "agents")
+        os.makedirs(dst_agents, exist_ok=True)
+        for name in os.listdir(src_agents):
+            if not name.endswith(".md"):
+                continue
+            text = open(os.path.join(src_agents, name), encoding="utf-8").read()
+            if name == "evidence-curator.md":
+                # 破坏 forbidden_phrases 列表项（保留键名，去掉列表内容）
+                text = re.sub(r"(forbidden_phrases:\n)(  - .*\n)", r"\1", text, count=1)
+            open(os.path.join(dst_agents, name), "w", encoding="utf-8").write(text)
+        for sub in ("scripts", "docs", "tests", "skills"):
+            s = os.path.join(ref, sub)
+            if os.path.isdir(s):
+                d = os.path.join(tmp_pkg, sub)
+                os.makedirs(d, exist_ok=True)
+                for root, _dirs, files in os.walk(s):
+                    rel = os.path.relpath(root, s)
+                    tgt = os.path.join(d, rel) if rel != "." else d
+                    os.makedirs(tgt, exist_ok=True)
+                    for fn in files:
+                        open(os.path.join(tgt, fn), "wb").write(
+                            open(os.path.join(root, fn), "rb").read())
+        code = (
+            "import sys;"
+            "sys.path.insert(0, %r);"
+            "import contract_enforce as CE;"
+            "ok,iss,info=CE.check_member('evidence-curator','合规正文');"
+            "print('FAILCLOSED' if not ok else 'FAILOPEN')"
+        ) % os.path.join(tmp_pkg, "scripts")
+        rc, out, err = _run_in_pkg(tmp_pkg, code)
+        if rc != 0:
+            return "ERROR"
+        return out.strip().splitlines()[0].strip() if out.strip() else "ERROR"
+    finally:
+        shutil.rmtree(tmp_pkg, ignore_errors=True)
+
+
+def d9_selftest_hang_verdict(ref):
+    """D9：state_store.py 是否被 self_gate 门禁清单收录（挂载 = 有回归保护）。
+
+    返回 'MOUNTED'（清单收录且能跑通）/ 'MISSING'（未收录）。
+    段1 期望 MISSING（v2.18.0 未挂）→ 段2 期望 MOUNTED。
+    """
+    code = (
+        "import sys;"
+        "sys.path.insert(0, %r);"
+        "import self_gate as SG;"
+        "names=[g[1] for g in SG.GATES];"
+        "print('MOUNTED' if 'state_store.py' in names else 'MISSING')"
+    ) % os.path.join(ref, "scripts")
+    rc, out, err = _run_in_pkg(ref, code)
+    if rc != 0:
+        return "ERROR"
+    return out.strip().splitlines()[0].strip() if out.strip() else "ERROR"
+
+
+def d10_known_agents_verdict(ref):
+    """D10：KNOWN_AGENTS 白名单是否覆盖 plugin.json 声明的全部成员。
+
+    返回 'COMPLETE'（无差集）/ 'INCOMPLETE'（有漏成员）。
+    段1 期望 INCOMPLETE（v2.18.0 只 7 个）→ 段2 期望 COMPLETE。
+    """
+    code = (
+        "import sys, json, pathlib;"
+        "sys.path.insert(0, %r);"
+        "import agent_ci_gate as G;"
+        "pj=json.loads((pathlib.Path(%r)/'.codebuddy-plugin'/'plugin.json')"
+        ".read_text(encoding='utf-8'));"
+        "decl=set(pj.get('teamInfo',{}).get('memberAgents') or []);"
+        "lead=pj.get('agentName') or '';"
+        "decl.add(lead) if lead else None;"
+        "print('COMPLETE' if not (decl - G.KNOWN_AGENTS) else 'INCOMPLETE')"
+    ) % (os.path.join(ref, "scripts"), ref)
+    rc, out, err = _run_in_pkg(ref, code)
+    if rc != 0:
+        return "ERROR"
+    return out.strip().splitlines()[0].strip() if out.strip() else "ERROR"
+
+
 def glob_md(d):
     if not os.path.isdir(d):
         return []
@@ -397,6 +535,39 @@ def build_checks():
         "desc": "40–60 字符契约须出现在 agent-protocol SKILL.md（含示例）与全部成员 MD",
         "run": lambda ref: "OK" if doc_has_contract(ref) else "MISS",
         "pre": "MISS", "post": "OK",
+    })
+
+    # ── v2.19.0 D7–D10：本次四项修复的能红验证 ────────────────────────────
+    # D7：state_store.resume 在 verdicts 标量形态的真实归档上崩溃
+    checks.append({
+        "id": "D7-a", "defect": "D7", "polarity": "真违规",
+        "desc": "verdicts 标量形态（真实归档写法）下 resume 不得崩溃，须读出裁决值",
+        "run": lambda ref: d7_resume_verdict(ref),
+        "pre": "CRASH", "post": "OK",
+    })
+
+    # D8：frontmatter 禁词真源解析失败 → 契约门禁必须 fail-closed（不得放行）
+    checks.append({
+        "id": "D8-a", "defect": "D8", "polarity": "假绿",
+        "desc": "禁词真源解析失败时必须判红（零禁词检查 = fail-open 即假绿）",
+        "run": lambda ref: d8_forbidden_source_verdict(ref),
+        "pre": "FAILOPEN", "post": "FAILCLOSED",
+    })
+
+    # D9：state_store.py 未被门禁清单收录（子命令形态漏挂）
+    checks.append({
+        "id": "D9-a", "defect": "D9", "polarity": "假绿",
+        "desc": "state_store.py 必须被 self_gate 门禁清单收录（状态机改坏须能报）",
+        "run": lambda ref: d9_selftest_hang_verdict(ref),
+        "pre": "MISSING", "post": "MOUNTED",
+    })
+
+    # D10：KNOWN_AGENTS 白名单未随 C14 扩员同步
+    checks.append({
+        "id": "D10-a", "defect": "D10", "polarity": "假绿",
+        "desc": "KNOWN_AGENTS 白名单须覆盖 plugin.json 声明的全部成员（含 3 名新成员）",
+        "run": lambda ref: d10_known_agents_verdict(ref),
+        "pre": "INCOMPLETE", "post": "COMPLETE",
     })
 
     return checks, tmp
