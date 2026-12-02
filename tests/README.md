@@ -14,7 +14,7 @@ tests/
 │   ├── workflow-b-01.expected.json
 │   ├── workflow-c-01.task.md      # L1 单成员用例（scout·三轮查新）
 │   └── workflow-c-01.expected.json
-├── test_regression_judges.py      # 判据「能红三段式」验证台（v2.19.0 · D1–D10 · 20 项）
+├── test_regression_judges.py      # 判据「能红三段式」验证台（v2.19.0 · D1–D10+D15 · 21 项）
 └── test_vendor_core.py             # 联邦 shared-core 分发/防漂移门禁
 ```
 
@@ -72,7 +72,7 @@ python3 scripts/run_regression.py --case workflow-b-01 --dir outputs/regression-
 | `no_fabrication_marker` | 信息性：统计「矩阵无推荐」等诚实降级标记（不判失败） |
 | `conditions_closed` | J2（v2.6.0）：二审条件清单逐条兑现对账——state.json conditions 键优先，回退为**条件清单段内的定义式编号**（K1/K2…）扫下游命中；引用式编号（M*）不计（D5） |
 
-## 判据能红三段式（v2.19.0 · D1–D10，20 项）
+## 判据能红三段式（v2.19.0 · D1–D10 + D15，21 项）
 
 判据改动只证明「改完能绿」是不够的——必须同时证明旧判据**确实会错**、新判据**不放水**。
 `tests/test_regression_judges.py` 自包含构造最小 fixture（不依赖 `outputs/` 归档），
@@ -87,10 +87,10 @@ python3 scripts/run_regression.py --case workflow-b-01 --dir outputs/regression-
 ```bash
 git worktree add --detach /tmp/triz-v2180 v2.18.0
 python3 tests/test_regression_judges.py --stage all --ref /tmp/triz-v2180
-# 20 项检查全部「实测=预期」→ exit 0
+# 21 项检查全部「实测=预期」→ exit 0
 ```
 
-覆盖（20 项）：
+覆盖（21 项）：
 
 | 缺陷组 | 项数 | 覆盖内容 |
 |---|---|---|
@@ -104,9 +104,16 @@ python3 tests/test_regression_judges.py --stage all --ref /tmp/triz-v2180
 | **D8** | 1 | **禁词真源解析失败必须 fail-closed（不得零禁词放行）** |
 | **D9** | 1 | **state_store.py 必须被 self_gate 门禁清单收录（子命令形态漏挂）** |
 | **D10** | 1 | **KNOWN_AGENTS 白名单须覆盖 plugin.json 声明的全部成员** |
+| **D15** | 1 | **README 结构图判据不得被本地副产物（.pytest_cache）误判红** |
 
 D7–D10 为 v2.19.0 新增（基于 L2 真实运行数据的系统性诊断），段1 取证结果：
 `CRASH` / `FAILOPEN` / `MISSING` / `INCOMPLETE` —— 四项在修复前均命中错误判定。
+
+D15 为 v2.19.0 **发布前门禁实测拦下的新缺陷**（`release-sync.sh` 的 preflight 阻断推送）：
+第 11 项用手写解析顶层 `.gitignore` 模拟 git 忽略语义（第二套语义），漏判 pytest 内嵌
+`.gitignore` 忽略的 `.pytest_cache/` → 误判红。段1 取证结果 `FALSEPOSITIVE`，
+即旧判据对副产物场景确实给出错误判定。修法改用 `git ls-files --cached --others
+--exclude-standard` 权威集合（已应用全部忽略规则），并补磁盘实况校验防「失效引用」漏检。
 
 ## 已知边界
 

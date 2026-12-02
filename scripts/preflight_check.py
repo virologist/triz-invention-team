@@ -20,7 +20,7 @@ S-E34 补全至与实现一致，S-E48 补第 14 项，S-E49 补第 15 项）：
   8. 成员信封 schema 契约版本可解析（agent-protocol / result_envelope）
   9. 成员数口径核对（9 成员 + 1 主理人 = 10，防派单漏人/多派人；C14 扩员）
   10. docs/diagnosis-protocol.md §六 诊断登记表结构完整（表头 + 数据行列数一致）
-  11. README.zh.md 结构图与 git 实际入库顶层项一致（按 .gitignore 解析后比对）
+  11. README.zh.md 结构图与 git 实际入库顶层项一致（以 git ls-files 权威集合比对）
   12. Workflow D 入口前置闸：G1/G2/G3 全关 + 查新与裁决证据文件真实落盘
   13. state 模板三处真源一致性：代码真源（state_store.STATE_TEMPLATE）↔ 文档真源
       （architecture.md §3.2）↔ SOP 真源（主理人 MD 状态块模板）——双向差集必须为空
@@ -723,23 +723,51 @@ def check_workflow_d_gate(state_path):
     ok("12. Workflow D 前置闸通过：G1/G2/G3 全关 + 查新与裁决证据均已落盘")
 
 
-def _gitignore_dirs(root):
-    """解析 .gitignore 中的目录型排除项（CYCLE-1 · S-E23）。
+def _git_tracked_top_level(root):
+    """取 git 视角的顶层项集合（唯一真源 = git 自身，而非手写 .gitignore 解析）。
 
-    只取形如 `name/` 的行（目录递归排除）与 `*.ext`（文件型，不影响目录集）。
-    返回 set。.gitignore 不存在 → 空集。
+    v2.19.1（D15 · P0）：原实现 `_gitignore_dirs()` **手写解析顶层 .gitignore**
+    来模拟 git 的忽略语义，与 git 的真实行为不等价 —— 本次实测踩中：
+
+      * `.pytest_cache/` 是 pytest 副产物，其**内嵌** `.gitignore`（内容 `*`）
+        使 git 自动忽略该目录；但顶层 `.gitignore` 没有 `.pytest_cache/` 这一行
+        → 手写解析得 {'.claude-plugin', 'outputs', '__pycache__', '.harness'}，
+        **不含** `.pytest_cache` → 该目录被误判为"实际存在的顶层项"
+        → 判红「README 结构图缺失实际存在的顶层项：['.pytest_cache']」
+        → **发布门禁被本地副产物卡死**（release-sync.sh preflight 阻断推送）。
+
+    判据本身没错（README 结构图应与实际入库内容一致），错的是**取数方式**：
+    手写解析忽略规则 = 第二套忽略语义 = 必然与 git 分叉（漏 .git/info/exclude、
+    全局 excludesfile、嵌套 .gitignore、通配符/取反规则等）。
+
+    改为直接问 git：**入库内容 + 未入库但未被忽略的内容**（--exclude-standard
+    已应用 .gitignore / .git/info/exclude / 全局 excludesfile / 嵌套 .gitignore），
+    与 CYCLE-1 · S-E23 的原意（"以 git 实际入库内容为准"）完全一致，
+    且**不再有第二套语义**。
+
+    git 不可用时 → 返回 None（调用方判红，fail-closed，不静默放行）。
     """
-    gi = os.path.join(root, ".gitignore")
-    if not os.path.isfile(gi):
-        return set()
-    dirs = set()
-    for ln in open(gi, encoding="utf-8"):
-        s = ln.strip()
-        if not s or s.startswith("#") or s.startswith("!"):
+    try:
+        out = subprocess.run(
+            ["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except Exception as e:  # noqa: BLE001 —— git 不可达属 fail-closed 路径
+        return None
+    if out.returncode != 0:
+        return None
+    tops = set()
+    for ln in out.stdout.split("\n"):
+        ln = ln.strip()
+        if not ln:
             continue
-        if s.endswith("/"):
-            dirs.add(s.rstrip("/"))
-    return dirs
+        tops.add(ln.split("/")[0])
+    tops.discard(".git")
+    # 剔除「索引里有、磁盘上已不存在」的项：工作树被物理删除但未 git rm 时，
+    # --cached 仍会列出它。若不剔除 → README 结构图引用了实际不存在的项
+    # （CYCLE-1 · S-E09「失效引用」检测的本意）会被漏检 → 假绿。
+    tops = {t for t in tops if os.path.exists(os.path.join(root, t))}
+    return tops
 
 
 def check_readme_structure():
@@ -766,17 +794,11 @@ def check_readme_structure():
         item = s[4:].split("#")[0].strip().rstrip("/")
         if item:
             documented.add(item)
-    actual = set()
-    # CYCLE-1 · S-E23：实际集应与 **git 实际入库内容** 对齐，而非磁盘全部条目——
-    # .gitignore 排除的项（.claude-plugin/ / outputs/ / __pycache__/）本地存在但不入库，
-    # 不应要求 README 结构图收录。判据：解析 .gitignore 的目录型条目（前缀匹配）。
-    ignored_dirs = _gitignore_dirs(PKG)
-    for name in os.listdir(PKG):
-        if name in (".git", "__pycache__"):
-            continue
-        if name in ignored_dirs:
-            continue
-        actual.add(name)
+    actual = _git_tracked_top_level(PKG)
+    if actual is None:
+        # D15：git 真源不可达 → 判红（fail-closed），不静默放行
+        blk("11. git 不可达或 ls-files 失败 → 无法确定实际入库顶层项，判红")
+        return
     # README 结构图是「精选视图」：允许 README 自身多出 .gitignore/.learnings 之外的
     # 未列项 → 实际多出的项记为文档缺失（需在图中补齐）
     missing_in_doc = sorted(actual - documented)

@@ -363,6 +363,53 @@ def d10_known_agents_verdict(ref):
     return out.strip().splitlines()[0].strip() if out.strip() else "ERROR"
 
 
+def d15_readme_structure_verdict(ref):
+    """D15：README 结构图一致性判据是否会被本地副产物（.pytest_cache）误判红。
+
+    返回 'FALSEPOSITIVE'（副产物导致判红 = 误报）/ 'OK'（副产物不触发判红）。
+    段1 期望 FALSEPOSITIVE（v2.18.0 手写 .gitignore 解析 → 误判红）
+      → 段2 期望 OK（改用 git ls-files 权威集合）。
+
+    做法：在**副本**包根里制造 .pytest_cache（内嵌 .gitignore 含 `*`，
+    使 git 自动忽略它，与 pytest 真实副产物一致），跑 preflight_check
+    看第 11 项是否报「缺失实际存在的顶层项」。
+    """
+    tmp_pkg = tempfile.mkdtemp(prefix="d15-pkg-")
+    try:
+        shutil.copytree(ref, os.path.join(tmp_pkg, "pkg"),
+                        ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        pkg = os.path.join(tmp_pkg, "pkg")
+        # 复制 .git 元信息缺失时 git ls-files 不可用 → 判据 fail-closed。
+        # 为还原真实语义，这里把 .git 软链/复制过来（真实发布包内 .git 存在）。
+        src_git = os.path.join(ref, ".git")
+        if os.path.isdir(src_git):
+            try:
+                shutil.copytree(src_git, os.path.join(pkg, ".git"),
+                                symlinks=True,
+                                ignore=shutil.ignore_patterns("objects"))
+            except Exception:  # noqa: BLE001 —— .git 复制失败不影响判据主结论
+                pass
+        # 制造 pytest 副产物：内嵌 .gitignore 内容 `*` → git 自动忽略该目录
+        pc = os.path.join(pkg, ".pytest_cache")
+        os.makedirs(pc, exist_ok=True)
+        with open(os.path.join(pc, ".gitignore"), "w", encoding="utf-8") as f:
+            f.write("# Created by pytest automatically.\n*\n")
+        with open(os.path.join(pc, "CACHEDIR.TAG"), "w", encoding="utf-8") as f:
+            f.write("Signature: 8a477f597d28d172789f06886806bc55\n")
+        p = subprocess.run(
+            [sys.executable, os.path.join(pkg, "scripts", "preflight_check.py"),
+             "--expert-dir", pkg],
+            capture_output=True, text=True, timeout=120)
+        out = p.stdout + p.stderr
+        if "缺失实际存在的顶层项" in out and "pytest_cache" in out:
+            return "FALSEPOSITIVE"
+        if "缺失实际存在的顶层项" in out:
+            return "OTHER_MISMATCH"
+        return "OK"
+    finally:
+        shutil.rmtree(tmp_pkg, ignore_errors=True)
+
+
 def glob_md(d):
     if not os.path.isdir(d):
         return []
@@ -568,6 +615,14 @@ def build_checks():
         "desc": "KNOWN_AGENTS 白名单须覆盖 plugin.json 声明的全部成员（含 3 名新成员）",
         "run": lambda ref: d10_known_agents_verdict(ref),
         "pre": "INCOMPLETE", "post": "COMPLETE",
+    })
+
+    # D15：README 结构图判据取数方式缺陷（手写 .gitignore 解析 ≠ git 真实语义）
+    checks.append({
+        "id": "D15-a", "defect": "D15", "polarity": "假红",
+        "desc": "本地副产物（.pytest_cache）不得导致 README 结构图判据误判红",
+        "run": lambda ref: d15_readme_structure_verdict(ref),
+        "pre": "FALSEPOSITIVE", "post": "OK",
     })
 
     return checks, tmp

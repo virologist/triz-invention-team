@@ -5,9 +5,12 @@ All notable changes to the **TRIZ Invention Team** will be documented here. The 
 ## [2.19.0] - 2026-12-02
 
 > **基于 L2 真实运行数据（outputs/regression-rerun-20261201/a01，6 成员实跑）的系统性诊断，
-> 根治 4 项门禁假绿/崩溃缺陷（D7–D10）**。全部改动配「能红三段式」验证台
-> （`tests/test_regression_judges.py`，**20 项**：原 16 项 + 本次新增 4 项，
+> 根治 5 项门禁假绿/崩溃/死锁缺陷（D7–D10、D15）**。全部改动配「能红三段式」验证台
+> （`tests/test_regression_judges.py`，**21 项**：原 16 项 + 本次新增 5 项，
 > 段1 对 v2.18.0 取证命中错误判定 / 段2 当前包归正 / 真违规仍红）。
+>
+> 其中 **D15 是发布前门禁实测拦下的新缺陷**（见下），属本次诊断链路的直接产出：
+> 修复前 `release-sync.sh` 的 preflight 门禁会把发布卡死。
 >
 > 诊断依据：两名独立审计员分别审「角色边界·协作机制·决策质量」与
 > 「功能覆盖度·性能瓶颈·典型失效」，全部论断经**本地实测复核**后才采信；
@@ -65,22 +68,42 @@ All notable changes to the **TRIZ Invention Team** will be documented here. The 
   （成员标注 `[实测]` / `[INFERRED]` 仍被判红，而该标注在
   `docs/CONTRACT_ENFORCEMENT.md:69` 与 `skills/triz-matrix/SKILL.md:61` 中是明确的成员契约），
   属**语义判断**（标注后该行是否整体豁免？）→ 列待审清单 L-1，不在本次直接修。
+- **D15【严重】发布门禁被本地副产物卡死（推不上去）**（`scripts/preflight_check.py`）。
+  第 11 项「README 结构图与实际顶层项一致」用 `_gitignore_dirs()` **手写解析顶层
+  `.gitignore`** 来模拟 git 的忽略语义——这是**第二套忽略语义**，与 git 真实行为不等价。
+  实测踩中：`.pytest_cache/` 是 pytest 副产物，其**内嵌** `.gitignore`（内容 `*`）使 git
+  自动忽略该目录，但顶层 `.gitignore` 无此行 → 手写解析得 {'.claude-plugin', 'outputs',
+  '__pycache__', '.harness'}，**不含** `.pytest_cache` → 该目录被误判为「实际存在的顶层项」
+  → 判红「README 结构图缺失实际存在的顶层项：['.pytest_cache']」
+  → **`release-sync.sh` 的 preflight 门禁阻断推送**（发布链路直接死锁）。
+  该缺陷同样会命中 `.git/info/exclude`、全局 `excludesfile`、嵌套 `.gitignore`、
+  通配符与取反规则等**全部** git 忽略语义（CYCLE-1 · S-E23 引入时只考虑了顶层目录型条目）。
+  修法：**删除手写解析这一第二真源**，改为直接问 git——
+  `git ls-files --cached --others --exclude-standard`（已应用全部忽略规则）
+  取顶层项，与 S-E23 原意「以 git 实际入库内容为准」完全一致；
+  并补一层**磁盘实况校验**（剔除「索引里有、磁盘上已不存在」的项）——
+  否则工作树被物理删除但未 `git rm` 时 `--cached` 仍列出它，
+  README 引用了实际不存在的项却漏检（CYCLE-1 · S-E09「失效引用」检测被架空）。
+  git 不可达时 **fail-closed 判红**，不静默放行。
+  修法保留判别力（实测三场景）：新增未入库顶层目录 → 判红「缺失」；
+  物理删除 `knowledge/` → 判红「列出了不存在的顶层项」；`.pytest_cache` 副产物 → 不判红。
 
 ### Changed（变更）
-- `tests/test_regression_judges.py`：「能红三段式」验证台由 16 项扩至 **20 项**，
-  新增 D7–D10 四条（段1 对 v2.18.0 worktree 取证 / 段2 当前包求值）。
-  段1 实测：D7 `CRASH`、D8 `FAILOPEN`、D9 `MISSING`、D10 `INCOMPLETE`
-  —— 四项在修复前均命中**错误判定**，证明判据确实能红。
+- `tests/test_regression_judges.py`：「能红三段式」验证台由 16 项扩至 **21 项**，
+  新增 D7–D10、D15 五条（段1 对 v2.18.0 worktree 取证 / 段2 当前包求值）。
+  段1 实测：D7 `CRASH`、D8 `FAILOPEN`、D9 `MISSING`、D10 `INCOMPLETE`、
+  D15 `FALSEPOSITIVE` —— 五项在修复前均命中**错误判定**，证明判据确实能红。
 - 版本号 2.18.0 → **2.19.0**（5 个版本位同步，`version_consistency.py` PASS）。
 
 ### Verified（验证）
 - `self_gate.py`：**19/19 通过**（原 18 项 + 新增 state_store 挂载）
-- `tests/test_regression_judges.py --stage post`：**20/20 符合预期**（原 16 + 新增 4）
-- `tests/test_regression_judges.py --stage pre --ref <v2.18.0 worktree>`：新增 4 项全部命中旧版错误判定
+- `tests/test_regression_judges.py --stage post`：**21/21 符合预期**（原 16 + 新增 5）
+- `tests/test_regression_judges.py --stage pre --ref <v2.18.0 worktree>`：新增 5 项全部命中旧版错误判定
 - `tests/test_vendor_core.py`：**6/6 通过**
 - 真实归档回归 `workflow-a-01`：6/7 PASS（A7 诚实登记 FAIL 不变——未为跑绿虚报）
 - 基线回归：`l2-full-a01` **7/7**、`l1-analyst-b01` 7/8（1 INFO）
 - `compileall` 全部通过；AST 扫描无未使用导入；无裸 except
+- `release-sync.sh triz-invention-team`（dry-run）：**4/4 门禁通过**（D15 修复前为 3/4，卡在 preflight）
 
 ## [2.18.0] - 2026-11-30
 
