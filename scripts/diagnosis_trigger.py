@@ -42,7 +42,7 @@ def check_t1(days=30):
     for p in sorted(glob.glob(os.path.join(FAILURES_DIR, "failure-*.json"))):
         try:
             d = json.load(open(p, encoding="utf-8"))
-        except Exception:
+        except Exception:  # noqa: BLE001 —— L-4 降级方向【跳过单条·偏松但可接受】：单条诊断记录损坏只跳过该条，不影响其余触发器的复算。
             continue
         raw = str(d.get("fail_date") or d.get("date") or "")[:10]
         try:
@@ -89,7 +89,7 @@ def check_t3(n=10):
     try:
         out = subprocess.run(["git", "log", f"-{n}", "--format=%h %s", "--", "."],
                              cwd=PKG, capture_output=True, text=True, timeout=10).stdout
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级记录·显式】：git log 不可用时返回明确错误串并置空提交列表，调用方可见。
         return False, f"git log 不可用：{e}", []
     hits = [l for l in out.split("\n") if l.strip() and T3_PATTERN.search(l)]
     return bool(hits), f"最近 {n} commit 中 {len(hits)} 条命中架构变更关键词", hits[:3]

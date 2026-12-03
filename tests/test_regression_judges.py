@@ -307,16 +307,32 @@ def d8_forbidden_source_verdict(ref):
                         open(os.path.join(tgt, fn), "wb").write(
                             open(os.path.join(root, fn), "rb").read())
         code = (
-            "import sys;"
+            "import sys, json;"
             "sys.path.insert(0, %r);"
             "import contract_enforce as CE;"
             "ok,iss,info=CE.check_member('evidence-curator','合规正文');"
-            "print('FAILCLOSED' if not ok else 'FAILOPEN')"
+            # C26 · D17 订正：不能只看 ok 布尔值。v2.17.0 里同一变异也返回 ok=False，
+            # 但理由是**无关的**「VERIFY 交付包核验清单节 ❌ / VERIFY 引用三要素抽查 ❌」
+            # ——禁词真源解析失败本身仍被静默吞掉（fail-open）。只看 ok 会把这种
+            # 「碰巧判红」误当成 fail-closed，是结构性假通过。
+            # 正确判据：ok=False **且** issues 里出现与禁词真源解析相关的理由。
+            "rel=[s for s in (iss or []) if ('禁词' in s and ('真源' in s or '解析' in s))"
+            " or 'forbidden' in s.lower()];"
+            "print(json.dumps({'ok':ok,'related':rel,'issues':iss},ensure_ascii=False))"
         ) % os.path.join(tmp_pkg, "scripts")
         rc, out, err = _run_in_pkg(tmp_pkg, code)
         if rc != 0:
             return "ERROR"
-        return out.strip().splitlines()[0].strip() if out.strip() else "ERROR"
+        try:
+            d = json.loads(out.strip().splitlines()[-1])
+        except Exception:  # noqa: BLE001
+            return "ERROR"
+        if d.get("ok"):
+            return "FAILOPEN"          # 直接放行 → fail-open
+        if d.get("related"):
+            return "FAILCLOSED"        # 判红且理由对得上 → 真 fail-closed
+        # 判红了，但理由与本缺陷无关 → 不是本判据在起作用（碰巧红）
+        return "UNRELATED_RED"
     finally:
         shutil.rmtree(tmp_pkg, ignore_errors=True)
 
@@ -410,11 +426,419 @@ def d15_readme_structure_verdict(ref):
         shutil.rmtree(tmp_pkg, ignore_errors=True)
 
 
+# ══════════════════ L-7：禁词四源差集探针求值器 ══════════════════
+# 背景：禁词实际有**四个来源**（frontmatter 主真源 + 静态补充 + 断言级补充），
+#   文档曾声称「唯一真源=frontmatter」——与实现不符。L-7 修正文档口径，
+#   并落地**双向差集探针**防「补充表被误当真源编辑」：
+#   把补充表里的词复制进某成员 frontmatter → 该成员判据宽度被悄悄放宽
+#   （frontmatter 生效于该成员全部产出，补充表原本只在特定作用域生效）。
+#
+# 三段式取证：
+#   段1（v2.18.0）：探针不存在 → 求值器返回「未挂载」类判定
+#   段2（当前包）  ：探针已挂载，且注入后**能判红**（判别力证明）
+#
+# 判定串（拼接后作为一列展示，语义自解释）：
+#   "未挂载"                  → 旧版没有该探针（段1 期望）
+#   "已挂载,注入判红"        → 新版探针存在且能判红（段2 期望）
+#   "已挂载,注入未判红"      → 危险：探针恒绿·无判别力（假绿）
+#   "已挂载,基线判红"        → 危险：探针对正常状态也判红（假红）
+
+# 用于注入的补充词：必须**不在任何成员 frontmatter**（否则基线本就该判红）。
+# 「之类的」实测在 CLAIMS_BANNED 与用例断言表里，但不在任何成员 frontmatter。
+L7_INJECT_WORD = "之类的"
+# 注入目标成员：任取一名成员（词不属于其原判据 → 注入即制造「误当真源编辑」）
+L7_INJECT_MEMBER = "contradiction-analyst"
+
+
+def l7_forbidden_diff_probe_verdict(ref):
+    """L-7：禁词四源差集探针是否已挂载，且具备判别力（注入后能判红）。
+
+    段1 期望 "未挂载"（v2.18.0 无此探针）→ 段2 期望 "已挂载,注入判红"。
+    做法：在指定包根里 import contract_enforce，检测 check_forbidden_source_diff
+    是否存在；存在则以 frontmatter_overrides 注入一个补充词，验证探针判红。
+    """
+    code = (
+        "import sys, json;"
+        "sys.path.insert(0, %r);"
+        "import contract_enforce as CE;"
+        "fn=getattr(CE,'check_forbidden_source_diff',None);"
+        "print('未挂载' if fn is None else 'MOUNTED');"
+        "sys.exit(0) if fn is None else None"
+    ) % os.path.join(ref, "scripts")
+    rc, out, err = _run_in_pkg(ref, code)
+    if rc != 0:
+        return "ERROR"
+    first = out.strip().splitlines()[0].strip() if out.strip() else "ERROR"
+    if first != "MOUNTED":
+        return "未挂载"
+    # 已挂载 → 注入验证判别力
+    code2 = (
+        "import sys, json;"
+        "sys.path.insert(0, %r);"
+        "import contract_enforce as CE;"
+        "ok,rep=CE.check_forbidden_source_diff("
+        "frontmatter_overrides={%r:[%r]});"
+        "print(json.dumps({'ok':ok,'b':rep.get('direction_b')}, ensure_ascii=False))"
+    ) % (os.path.join(ref, "scripts"), L7_INJECT_MEMBER, L7_INJECT_WORD)
+    rc2, out2, err2 = _run_in_pkg(ref, code2)
+    if rc2 != 0:
+        return "ERROR"
+    try:
+        d = json.loads(out2.strip().splitlines()[0])
+    except Exception:  # noqa: BLE001 —— 求值器必须 fail loud 而非猜
+        return "ERROR"
+    # 基线（不注入）也必须判绿 → 否则是假红
+    code3 = (
+        "import sys, json;"
+        "sys.path.insert(0, %r);"
+        "import contract_enforce as CE;"
+        "ok,rep=CE.check_forbidden_source_diff();"
+        "print(json.dumps({'ok':ok,'b':rep.get('direction_b')}, ensure_ascii=False))"
+    ) % os.path.join(ref, "scripts")
+    rc3, out3, err3 = _run_in_pkg(ref, code3)
+    if rc3 != 0:
+        return "ERROR"
+    try:
+        base = json.loads(out3.strip().splitlines()[0])
+    except Exception:  # noqa: BLE001
+        return "ERROR"
+    if not base.get("ok"):
+        return "已挂载,基线判红"
+    if d.get("ok"):
+        return "已挂载,注入未判红"
+    if not d.get("b"):
+        return "已挂载,注入未判红"
+    return "已挂载,注入判红"
+
+
 def glob_md(d):
     if not os.path.isdir(d):
         return []
     return [os.path.join(d, f) for f in sorted(os.listdir(d))
             if f.endswith(".md") and not f.startswith("_")]
+
+
+# ══════════════════ L-1：行级元数据豁免求值器 ══════════════════
+# 背景：EXEMPT_MARKERS（[INFERRED]/[KNOWN]/[实测]/[证据:…]）自 v2.19.0 起
+#   **零消费**——成员按契约（docs/CONTRACT_ENFORCEMENT.md:69、skills/triz-matrix/SKILL.md:61）
+#   标注降级登记后，含禁词的行仍被判红。L-1 把它接回禁词扫描主循环。
+#
+# 判定语义（管家节点裁决）：**行级**豁免——标记所在行整行不参与禁词命中判定，
+#   该行之外的任何行含同样禁词**仍必须命中**（**不是**段级/文件级豁免）。
+#
+# ── 样本选择（为什么不用真实归档）────────────────────────────────────────
+#   真实归档（tests/baselines/）里带 [INFERRED] 的行**禁词命中数本就为 0**
+#   （实测：l2-full-a01 全部 9 份成员产出命中数 = 0，标记行仅 2 行）——
+#   即真实归档**无法证明**「旧版判红 / 新版放行」的极性差，用它做判据是**恒真**的假判据。
+#   故此处**直接构造最小 fixture** 打到 check_member 的禁词扫描路径。
+#
+# ── 为什么不走 run_regression（A5 断言）────────────────────────────────
+#   A5 扫的是**用例级补充表**（tests/cases/*.expected.json 的 forbidden_regex 静态 patterns），
+#   与成员 frontmatter 禁词**不是同一条判定路径**——无法隔离出行级豁免的极性。
+#   故直接调用 check_member（frontmatter 真源路径），与 contract_enforce 门禁本体同源。
+#
+# ── 禁词选取 ─────────────────────────────────────────────────────────
+#   用 contradiction-analyst 的 frontmatter 真源词「凭记忆」（v2.18.0 起稳定存在）。
+#   两行**唯一差异**就是 [实测] 标记 —— 其余字符完全相同，
+#   这样任何判定差异都只可能来自行级豁免，不可能来自其它豁免机制。
+#   正文刻意避开 CONTEXT_EXEMPT / EXEMPT_WORDS 的全部键与豁免词
+#   （基本/显著/大幅/明显/高效/约/估计/可能 及「成本约束」等），
+#   防止样本被既有上下文豁免机制先行放行，掩盖行级豁免的判别力。
+
+# 样本正文：两行都含**同一禁词**「凭记忆」，仅第 1 行带 [实测] 标记。
+L1_MARKED_LINE = "方向一：结论凭记忆得出[实测]，待补充证据。"
+L1_UNMARKED_LINE = "方向二：结论凭记忆得出，待补充证据。"
+
+
+def _l1_scan(ref, texts):
+    """在指定包根跑 check_member，返回 [{hits, exempt}] —— 命中数与行级豁免放行数。
+
+    hits  = info["forbidden_hits"] 条数（被禁词命中）
+    exempt= info["exempt_marker_hits"] 条数（因行级标记被放行）
+    旧版（v2.18.0）无 exempt 字段 → 该键取 0，靠 hits 判定极性。
+    """
+    code = (
+        "import sys, json\n"
+        "sys.path.insert(0, %r)\n"
+        "import contract_enforce as CE\n"
+        "texts = %r\n"
+        "out = []\n"
+        "for t in texts:\n"
+        "    ok, iss, info = CE.check_member('contradiction-analyst', t)\n"
+        "    out.append({'hits': len(info.get('forbidden_hits') or []),\n"
+        "                'exempt': len(info.get('exempt_marker_hits') or [])})\n"
+        "print(json.dumps(out, ensure_ascii=False))\n"
+    ) % (os.path.join(ref, "scripts"), texts)
+    rc, out, err = _run_in_pkg(ref, code)
+    if rc != 0:
+        return None
+    try:
+        data = json.loads(out.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001 —— 求值器自身失败须显式暴露为 ERROR，不得猜
+        return None
+    if not isinstance(data, list) or len(data) != len(texts):
+        return None
+    return data
+
+
+def l1_marked_line_verdict(ref):
+    """L-1-a：含 [实测] 标记 + 禁词的单行 → 是否被行级豁免放行。
+
+    返回 'EXEMPTED'（放行·新版期望）/ 'HIT'（仍命中·旧版期望）/ 'ERROR'。
+    """
+    data = _l1_scan(ref, [L1_MARKED_LINE])
+    if not data:
+        return "ERROR"
+    return "HIT" if data[0]["hits"] > 0 else "EXEMPTED"
+
+
+def l1_unmarked_line_verdict(ref):
+    """L-1-b：不含标记但含**同一禁词**的单行 → 必须仍命中（防一刀切放水）。
+
+    返回 'HIT'（命中·新旧版均期望）/ 'EXEMPTED'（被放行·危险）/ 'ERROR'。
+    """
+    data = _l1_scan(ref, [L1_UNMARKED_LINE])
+    if not data:
+        return "ERROR"
+    return "HIT" if data[0]["hits"] > 0 else "EXEMPTED"
+
+
+def l1_same_doc_verdict(ref):
+    """L-1-c：同一份产出内，标记行放行 + 未标记行仍命中 → 证明是**行级**而非文件级豁免。
+
+    返回 '放行+命中'（期望·新版）/ '命中+命中'（旧版·标记未生效）
+        / '放行+放行'（豁免过宽·文件级放水）/ '命中+放行'（反向放水）/ 'ERROR'。
+
+    实现：用 info 里的行号提示（line_hint）区分「哪一行被放行、哪一行被命中」——
+    标记行 = 第 1 行、未标记行 = 第 2 行，行号可机械判定。
+    """
+    same_doc = L1_MARKED_LINE + "\n" + L1_UNMARKED_LINE + "\n"
+    code = (
+        "import sys, json\n"
+        "sys.path.insert(0, %r)\n"
+        "import contract_enforce as CE\n"
+        "text = %r\n"
+        "ok, iss, info = CE.check_member('contradiction-analyst', text)\n"
+        "eh = [h.get('line_hint') for h in (info.get('exempt_marker_hits') or [])]\n"
+        "hh = [h.get('line_hint') for h in (info.get('llm_review_hits') or [])]\n"
+        "print(json.dumps({'eh': eh, 'hh': hh}, ensure_ascii=False))\n"
+    ) % (os.path.join(ref, "scripts"), same_doc)
+    rc, out, err = _run_in_pkg(ref, code)
+    if rc != 0:
+        return "ERROR"
+    try:
+        d2 = json.loads(out.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001 —— 求值器自身失败须显式暴露为 ERROR
+        return "ERROR"
+    eh, hh = d2.get("eh") or [], d2.get("hh") or []
+    if not eh and not hh:
+        return "ERROR"
+    if not hh:
+        return "放行+放行"          # 两行都被放行 → 豁免过宽（文件级放水）
+    if not eh:
+        return "命中+命中"          # 没有任何行被放行 → 标记未生效（旧版行为）
+    # 有放行也有命中：按行号判极性——放行的应是第 1 行（标记行），命中的应是第 2 行
+    if max(eh) < min(hh):
+        return "放行+命中"
+    return "命中+放行"
+
+
+# ══════════════════ L-3：A3 自证循环求值器 ══════════════════
+# 背景：A3 判据（run_regression.check_gates）此前只读 state.json 的 gates 布尔值，
+#   而那些值是**主理人自己写的**。判据全文不出现任何独立来源 → 它检验的是
+#   「主理人写了 true」，不是「门禁真的关了」。这是**自证循环（tautology）而非检验**。
+#
+# 修法：引入**独立来源交叉校验**——state.gates（主理人写）vs _VERIFY.md（主理人汇编
+#   的文本产出，另一份载体）。两者不一致 → 至少一份不可信 → 判红。
+#
+# 三段式：
+#   段1（v2.18.0）：无交叉校验 → 把 _VERIFY.md 的 G3 语义抹掉，A3 仍判绿（假绿）
+#   段2（当前包）  ：有交叉校验 → 同一变异样本必须判红
+#
+# 判定串：
+#   "PASS"  = A3 判绿
+#   "FAIL"  = A3 判红
+#   "ERROR" = 求值失败
+
+def l3_gate_crosscheck_verdict(ref):
+    """L-3：state.gates 说「门禁已关」，但 _VERIFY.md **标题标记为未关闭** → A3 必须判红。
+
+    C26 · L-3 第二版订正（2026-12-03 主理人）。
+    第一版把 _VERIFY.md 侧的取证写成 `re.search(r"G3|C1-C8|…")`——它测的是
+    「**是否提及**该门禁编号」，与「门禁是否关闭」无关。第一版的求值器（把 G3
+    字样整个抹掉再删掉 state 的 G3 键）**结构性假通过**：抹掉字样后正则不命中，
+    判据照样给 PASS，与它到底有没有做交叉校验无关。
+    订正后的判据只认 `## G<n>` 段落标题末尾的状态符号（✅/⚠ 关闭，❌/⛔ 未关闭，
+    无符号或自相矛盾 = 不可判定）。本求值器相应改成**真实的分歧样本**：
+
+      样本1（假绿靶点）：state 全 true + 汇编 G3 标题改 ❌ → 必须判红
+      样本2（防一刀切）：state 全 true + 汇编 G3 标题改 ✅ → 必须判绿
+                        （若样本2 也判红，说明判据把「一致」也判成「分歧」，是另一种坏）
+
+    两个样本合起来才证明判据**真在比对状态**，而不是恒红或恒绿。
+    """
+    candidates = [
+        os.path.join(ref, "outputs", "regression-rerun-20261201", "a01"),
+        os.path.join(PKG, "outputs", "regression-rerun-20261201", "a01"),
+    ]
+    src = next((c for c in candidates
+                if os.path.isdir(c) and os.path.isfile(os.path.join(c, "_VERIFY.md"))), None)
+    if src is None:
+        return "ERROR"          # 两处都无样本 → 无法判定（不谎称通过）
+
+    def _run_with(mutated_verify):
+        tmp = tempfile.mkdtemp(prefix="l3-crosscheck-")
+        try:
+            run_dir = os.path.join(tmp, "a01")
+            shutil.copytree(src, run_dir)
+            with open(os.path.join(run_dir, "_VERIFY.md"), "w", encoding="utf-8") as f:
+                f.write(mutated_verify)
+            code = (
+                "import sys, json\n"
+                "sys.path.insert(0, %r)\n"
+                "import run_regression as R\n"
+                "cases = {c['case_id']: c for c in R.list_cases()}\n"
+                "exp = cases['workflow-a-01']\n"
+                "files = R.member_files(%r)\n"
+                "a3 = [x for x in exp['assertions'] if x['id'] == 'A3'][0]\n"
+                "ok, detail = R.check_gates(exp, '', %r, files, a3)\n"
+                "print(json.dumps({'ok': ok, 'detail': detail}, ensure_ascii=False))\n"
+            ) % (os.path.join(ref, "scripts"), run_dir, run_dir)
+            rc, out, err = _run_in_pkg(ref, code)
+            if rc != 0:
+                return "ERROR"
+            try:
+                return "PASS" if json.loads(out.strip().splitlines()[-1]).get("ok") else "FAIL"
+            except Exception:  # noqa: BLE001
+                return "ERROR"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    # 汇编骨架：G1/G2/G4/G5 标 ✅，G3 按样本需求给符号
+    def _verify_with_g3(sym):
+        return (
+            "# _VERIFY · L3 求值器样本\n\n"
+            "## G1 三轮查新完成 — ✅\n正文。\n\n"
+            "## G2 三性裁决通过 — ✅\n正文。\n\n"
+            "## G3 C1–C8 清单随产出交付 — %s\n正文。\n\n"
+            "## G4 缺口扫描已执行 — ✅\n正文。\n\n"
+            "## G5 格式合规 — ✅\n正文。\n"
+        ) % sym
+
+    disagreed = _run_with(_verify_with_g3("❌ 未逐项确认"))
+    agreed = _run_with(_verify_with_g3("✅"))
+    if "ERROR" in (disagreed, agreed):
+        return "ERROR"
+    # 语义：分歧样本必须 FAIL（判红），一致样本必须 PASS（判绿）。
+    # 返回压缩形态供 --json；判定映射见 REG 表的 expected。
+    if disagreed == "FAIL" and agreed == "PASS":
+        return "CAUGHT"          # 两个方向都对 → 判据真在比对状态
+    if disagreed == "PASS":
+        return "MISSED"          # 分歧没抓到 → 假绿，判据失效
+    return "OVERSTRICT"          # 一致也判红 → 一刀切，判据不可用
+
+
+# ─────────────────────────────────────────────────────────────────────
+# D16：判据执行点盲区（C26 主理人新发现 · P0）
+#
+# 缺陷形态：判据存在 ≠ 判据生效。
+#   `check_gate_manifest()`（S-E69 防漏挂）只挂在 `self_test()` 上，
+#   而 release-sync / pre-commit 发布门禁调的是**无参** `main_gates()`
+#   → 「防漏挂」自建立起从未在发布路径生效（幽灵执行点变体）。
+#
+# 判定串：由 `结论：X/Y 通过` 与 canary 是否被点名共同决定
+#   "RAISED" = 发布路径（无参）对漏挂报红
+#   "SILENT" = 发布路径静默放行（旧版真实行为）
+# ─────────────────────────────────────────────────────────────────────
+
+def d16_publish_path_verdict(ref):
+    """D16：在包内注入一个带 --self-test 但未挂进 GATES 的 canary 脚本，
+    然后跑该包的**无参** self_gate（即发布路径真实调用形态），
+    看它是否报红。
+
+    为什么必须真跑整包而不是静态 grep：本缺陷的全部要害就在
+    「代码在某处被调用、但**发布路径那个入口**没调到」。静态分析看不出来。
+    """
+    if not os.path.isfile(os.path.join(ref, "scripts", "self_gate.py")):
+        return "ERROR"                    # 无入口 → 不可判定，不谎称
+    tmp = tempfile.mkdtemp(prefix="d16-canary-")
+    try:
+        pkg = os.path.join(tmp, "pkg")
+        # 只拷判定所需的最小闭包：scripts（判据本体）+ tests/baselines（基线项）
+        # + docs / agents（其余门禁读的真源）。outputs 不拷（体积大且无关）。
+        for sub in ("scripts", "tests", "docs", "agents", "skills"):
+            s = os.path.join(ref, sub)
+            if os.path.isdir(s):
+                shutil.copytree(s, os.path.join(pkg, sub))
+        for fn in ("plugin.json", "version.json"):
+            f = os.path.join(ref, fn)
+            if os.path.isfile(f):
+                shutil.copy2(f, os.path.join(pkg, fn))
+        canary = os.path.join(pkg, "scripts", "__canary_gate.py")
+        with open(canary, "w", encoding="utf-8") as f:
+            f.write("#!/usr/bin/env python3\n"
+                    "import argparse\n"
+                    "ap = argparse.ArgumentParser()\n"
+                    'ap.add_argument("--self-test", action="store_true")\n'
+                    "ap.parse_args()\n")
+        # 无参调用 = release-sync.sh 第148行 / install_gate_hooks.py 的真实形态
+        p = subprocess.run([sys.executable,
+                            os.path.join(pkg, "scripts", "self_gate.py")],
+                           capture_output=True, text=True, cwd=pkg, timeout=900)
+        out = (p.stdout or "") + (p.stderr or "")
+        if not out.strip():
+            return "ERROR"                # 无输出 → 不可判定
+        named = "__canary" in out or "漏挂" in out
+        # 报红三要件：非零退出 + 点名 canary + 明确「禁止发布」类结论
+        if p.returncode != 0 and named:
+            return "RAISED"
+        return "SILENT"
+    except subprocess.TimeoutExpired:
+        return "ERROR"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# L8：新增 workflow-d-01 用例（Phase 5.5 治理收口三环）的判别力
+#
+# 该用例是 C14 扩员后首次给 evidence-curator / quality-diagnostician /
+# knowledge-steward 三名成员设**实质派单点**。判据要害是「9 名成员必须全部落盘
+# 且治理三环的语义锚点都得出现」——抽掉任一环必须判红。
+#
+# 判定串：A2（all_members_landed 9 人）与 A6（all_members 语义锚点）的组合
+#   "6/6" = 正样本全过
+#   "缺X" = 负样本精确点名缺失成员 / 缺失锚点
+# ─────────────────────────────────────────────────────────────────────
+
+def l8_phase55_verdict(ref, variant="pos"):
+    """L-8：workflow-d-01 正/负样本判定。
+
+    variant="pos" → 期望 A2/A6 全 PASS；"neg" → 期望 A2 点名缺 knowledge-steward、
+    A6 报缺治理语义锚点。
+
+    样本落盘在 tests/baselines/_plan-d01-{pos,neg}（不依赖 /tmp，可随时复跑）。
+    下划线前缀 = 回归夹具区，与 _archive/_pre-fix-b01 同一约定：
+    pre-commit 的 ① 信封门禁（agent_ci_gate.py:511）与 ④ 契约门禁（D18-②）
+    都据此跳过——夹具不是成员真实产出，不该被当作产出审。
+    ref 无该用例时（v2.18.0 尚未引入）返回 "NOCASE"——这是**预期差异**，
+    不是错误：用例本身是本轮新增物。
+    """
+    if not os.path.isfile(os.path.join(ref, "tests", "cases",
+                                       "workflow-d-01.expected.json")):
+        return "NOCASE"
+    run_dir = os.path.join(PKG, "tests", "baselines", "_plan-d01-" + variant)
+    if not os.path.isdir(run_dir):
+        return "ERROR"
+    try:
+        res = run_regression(ref, "workflow-d-01", run_dir)
+    except RuntimeError:
+        return "ERROR"
+    a2, a6 = res.get("A2"), res.get("A6")
+    if variant == "pos":
+        return "6/6" if (a2 is True and a6 is True) else "放水"
+    # 负样本：两处都必须拦住
+    return "拦下" if (a2 is False and a6 is False) else "漏放"
 
 
 # ══════════════════ 检查表 ══════════════════
@@ -596,9 +1020,12 @@ def build_checks():
     # D8：frontmatter 禁词真源解析失败 → 契约门禁必须 fail-closed（不得放行）
     checks.append({
         "id": "D8-a", "defect": "D8", "polarity": "假绿",
-        "desc": "禁词真源解析失败时必须判红（零禁词检查 = fail-open 即假绿）",
+        "desc": "禁词真源解析失败时必须判红**且理由对得上**（碰巧判红不算 fail-closed）",
         "run": lambda ref: d8_forbidden_source_verdict(ref),
-        "pre": "FAILOPEN", "post": "FAILCLOSED",
+        # C26 · D17 订正：v2.17.0 求值器实测返回 FAILCLOSED，但 issues 全是无关的
+        # VERIFY 检查（禁词真源解析失败被静默吞掉）→ 真实旧态是 UNRELATED_RED。
+        # 若这里仍期望 FAILOPEN，段1 就永远「不符」，会被误当成缺陷未修。
+        "pre": "UNRELATED_RED", "post": "FAILCLOSED",
     })
 
     # D9：state_store.py 未被门禁清单收录（子命令形态漏挂）
@@ -623,6 +1050,73 @@ def build_checks():
         "desc": "本地副产物（.pytest_cache）不得导致 README 结构图判据误判红",
         "run": lambda ref: d15_readme_structure_verdict(ref),
         "pre": "FALSEPOSITIVE", "post": "OK",
+    })
+
+    # L-7：禁词四源差集探针未挂载（补充表被误当真源编辑 → 判据宽度悄悄放宽）
+    checks.append({
+        "id": "L7-a", "defect": "L7", "polarity": "假绿",
+        "desc": "禁词四源差集探针须已挂载，且注入补充词后能判红",
+        "run": lambda ref: l7_forbidden_diff_probe_verdict(ref),
+        "pre": "未挂载", "post": "已挂载,注入判红",
+    })
+
+    # ── L-1：EXEMPT_MARKERS 元数据豁免零消费（行级豁免未接回禁词扫描）──────────
+    # L-1-a：带 [实测] 标记 + 禁词的行 → 旧版判红（证明旧版确实不豁免）→ 新版放行
+    checks.append({
+        "id": "L1-a", "defect": "L1", "polarity": "假红",
+        "desc": "含 [实测] 标记 + 禁词「凭记忆」的行应被行级豁免放行（旧版判红）",
+        "run": lambda ref: l1_marked_line_verdict(ref),
+        "pre": "HIT", "post": "EXEMPTED",
+    })
+
+    # L-1-b：不带标记但含**同一禁词**的行 → 新旧版**都**必须命中（防一刀切放水）
+    checks.append({
+        "id": "L1-b", "defect": "L1", "polarity": "真违规",
+        "desc": "无标记但含同禁词「凭记忆」的行必须仍命中（豁免不得扩散到其它行）",
+        "run": lambda ref: l1_unmarked_line_verdict(ref),
+        "pre": "HIT", "post": "HIT",
+    })
+
+    # L-1-c：同一份产出内 标记行放行 + 未标记行命中 → 证明是**行级**而非文件级豁免
+    checks.append({
+        "id": "L1-c", "defect": "L1", "polarity": "假红",
+        "desc": "同一产出内：标记行放行、无标记行仍命中（旧版两行都命中）",
+        "run": lambda ref: l1_same_doc_verdict(ref),
+        "pre": "命中+命中", "post": "放行+命中",
+    })
+
+    # L-3：A3 自证循环——state.gates 说「关了」，_VERIFY.md 标题标 ❌ → 必须判红；
+    #      反过来标题标 ✅（两份一致）→ 必须判绿。两个方向都验，才算真在比对状态。
+    #      C26 订正：第一版求值器（抹掉 G3 字样）结构性假通过，已改造成真实分歧样本。
+    checks.append({
+        "id": "L3-a", "defect": "L3", "polarity": "假绿",
+        "desc": "state 称已关但 _VERIFY.md 标题标 ❌ → A3 判红；标题标 ✅ → 判绿（双向）",
+        "run": lambda ref: l3_gate_crosscheck_verdict(ref),
+        "pre": "MISSED", "post": "CAUGHT",
+    })
+
+    # D16：判据执行点盲区——防漏挂判据只挂在 --self-test 上，
+    #      发布路径（无参）从未生效 → 注入漏挂 canary 必须被发布路径拦下
+    checks.append({
+        "id": "D16-a", "defect": "D16", "polarity": "假绿",
+        "desc": "注入未挂清单的 --self-test 脚本 → 无参 self_gate（发布路径）必须报红禁发布",
+        "run": lambda ref: d16_publish_path_verdict(ref),
+        "pre": "SILENT", "post": "RAISED",
+    })
+
+    # L-8：Phase 5.5 三环治理收口用例（9 成员全链路）——正样本不得放水
+    checks.append({
+        "id": "L8-a", "defect": "L8", "polarity": "假绿",
+        "desc": "workflow-d-01 正样本：9 成员全落盘 + 治理三环语义锚点须全命中",
+        "run": lambda ref: l8_phase55_verdict(ref, "pos"),
+        "pre": "NOCASE", "post": "6/6",
+    })
+    # L-8：抽掉 knowledge-steward → A2/A6 必须双判红（防用例写成恒绿）
+    checks.append({
+        "id": "L8-b", "defect": "L8", "polarity": "真违规",
+        "desc": "workflow-d-01 负样本：缺 knowledge-steward → A2/A6 双判红（防用例恒绿）",
+        "run": lambda ref: l8_phase55_verdict(ref, "neg"),
+        "pre": "NOCASE", "post": "拦下",
     })
 
     return checks, tmp

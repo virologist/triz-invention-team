@@ -111,7 +111,7 @@ def check_failure_index(keywords):
             continue
         try:
             d = json.load(open(os.path.join(base, f), encoding="utf-8"))
-        except Exception:
+        except Exception:  # noqa: BLE001 —— L-4 降级方向【跳过单条·偏松但可接受】：单条失败记忆 JSON 损坏只跳过该条，不影响其余条目的检索；失败记忆是**辅助证据**而非门禁真值，缺一条不会让判据假绿。
             continue
         blob = json.dumps(d, ensure_ascii=False)
         if any(k in blob for k in keywords):
@@ -234,7 +234,7 @@ def check_state_template_consistency():
         code_gates = set(tpl.get("gates", {}).keys())
         code_evidence = set(tpl.get("evidence", {}).keys())
         code_metrics = set(tpl.get("metrics", {}).keys())
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【fail-closed·阻断】：拿不到代码真源 STATE_TEMPLATE 就无法比对三处一致性，必须阻断而非放行（不可判定≠通过）。
         blk("13. 无法载入 state_store.STATE_TEMPLATE（代码真源）：%s" % e)
         return
 
@@ -511,7 +511,7 @@ def check_task_id_contract():
     def _pattern_of(path):
         try:
             obj = json.load(open(path, encoding="utf-8"))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【fail-closed·阻断】：schema 解析失败即无法读取 pattern 真源，必须阻断（否则契约漂移校验静默失效）。
             blk("15. %s 解析失败：%s" % (os.path.basename(path), e))
             return None
         props = obj.get("properties", {})
@@ -543,7 +543,7 @@ def check_task_id_contract():
             fp = os.path.join(root, f)
             try:
                 txt = open(fp, encoding="utf-8", errors="ignore").read()
-            except Exception:
+            except Exception:  # noqa: BLE001 —— L-4 降级方向【跳过单条·偏松但可接受】：单个基线文件读不出只影响一个 task_id 样本；样本数量足够时不影响结论，若全无样本另有 `wrn` 显式提示。
                 continue
             for m in re.finditer(r"\bT-\d{8}-[A-Za-z0-9]{1,8}\b", txt):
                 samples.add(m.group(0))
@@ -552,7 +552,7 @@ def check_task_id_contract():
     else:
         try:
             rx = re.compile(env_re_p)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【fail-closed·阻断】：pattern 非法正则意味着真源本身坏了，必须阻断。
             blk("15. task_id pattern 非法正则：%s" % e)
             return
         bad = sorted(s for s in samples if not rx.match(s))
@@ -601,7 +601,7 @@ def check_task_id_contract():
         return
     try:
         md_txt = open(skill_md, encoding="utf-8").read()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【fail-closed·阻断】：文档真源 SKILL.md 读不出即无法校验文档侧一致性，必须阻断。
         blk("15. SKILL.md 读取失败：%s" % e)
         return
     md_pats = set(re.findall(r"`(\^T-\[0-9\]\{8\}-[^`]+)`", md_txt))
@@ -633,7 +633,7 @@ def check_task_id_contract():
             fp = os.path.join(root, f)
             try:
                 txt = open(fp, encoding="utf-8", errors="ignore").read()
-            except Exception:
+            except Exception:  # noqa: BLE001 —— L-4 降级方向【跳过单条·偏松但可接受】：单个 .py 读不出只少扫一处手抄；手抄检测是**扩大面**的附加判据，漏一处不构成假绿（结构判据另有正例）。
                 continue
             # 命中「手抄特征」：正则里直接写了 task_id 的日期段字面量
             if re.search(r'T-\\d\{8\}|T-\[0-9\]\{8\}', txt):
@@ -682,13 +682,13 @@ def check_workflow_d_gate(state_path):
         return
     try:
         state = json.load(open(p, encoding="utf-8"))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【fail-closed·阻断】：Workflow D 前置闸依赖 state 文件；解析失败等于无法证明已查新/已裁决，必须阻断。
         blk("12. Workflow D 前置闸：state 文件解析失败 %s：%s" % (p, e))
         return
     try:
         sys.path.insert(0, HERE)
         from state_store import GATE_ALIASES
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【fail-closed·阻断】：门禁别名真源不可用即无法解释 G1/G2/G3，必须阻断（不得用编号字面兜底——那会引入第二套真源）。
         blk("12. Workflow D 前置闸：无法载入门禁别名真源（state_store.GATE_ALIASES）：%s" % e)
         return
 
@@ -1245,7 +1245,7 @@ def main():
         else:
             ok("9. 诊断触发器 T1/T2/T3 均未命中（%s）"
                % "; ".join(f"{k}:{d[:38]}" for k, (_, d, _) in checks.items()))
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级警告·偏松但显式】：诊断触发器是**建议性**信号（触发后人工执行 C1 诊断），不可用时降为 WARN 并明示「暂缓·人工执行」，不阻断主流程。
         wrn("9. 诊断触发器不可用：%s（[暂缓·人工执行]：主理人按 protocol §一 自行判定）" % e)
 
     # P0-S3-1: C3 自动触发

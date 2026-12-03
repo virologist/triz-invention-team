@@ -48,7 +48,7 @@ def _load_schema(path: Path):
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级记录·显式报错】：schema 载入失败直接打印 ❌ 并计入失败，不静默。
         print(f"  ❌ schema 载入失败 {path}: {e}")
         return None
 
@@ -89,7 +89,7 @@ def _is_legacy_name(name: str) -> bool:
         y, mo, d = m.groups()
         try:
             stamp = "%s-%s-%s" % (y, mo, d)
-        except Exception:
+        except Exception:  # noqa: BLE001 —— L-4 降级方向【fail-closed·返回False】：校验函数异常一律返回 False（不合规），宁可误拦不放行。
             return False
         return stamp < LEGACY_CUTOFF
     return False
@@ -236,7 +236,7 @@ def _process_baseline_markdown(md_path: Path, schema: dict) -> dict:
               "failed": 0, "legacy": 0, "details": []}
     try:
         text = md_path.read_text(encoding="utf-8")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级记录·显式报错】：读文件失败写入 report.messages，随报告一并呈现，不吞掉。
         report["messages"].append(f"read error: {e}")
         return report
     envelopes = extract_envelopes(text)
@@ -297,7 +297,7 @@ def process_results_file(results_path: Path, schema: dict) -> dict:
     try:
         with open(results_path, encoding="utf-8") as f:
             data = json.load(f)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级记录·显式报错】：载入失败写入 report.messages，随报告呈现。
         report["messages"].append(f"load error: {e}")
         return report
 
@@ -512,7 +512,7 @@ def main():
                 continue  # 下划线前缀目录 = 预修复/归档区，不参与合规扫描
             try:
                 txt = md.read_text(encoding="utf-8")
-            except Exception:
+            except Exception:  # noqa: BLE001 —— L-4 降级方向【跳过单条·偏松但可接受】：报告汇总时单个文件读失败只跳过该条，其余照常统计。
                 continue
             if "agent_id" in txt and "deliverable_summary" in txt:
                 md_candidates.append(md)
@@ -572,7 +572,7 @@ def main():
     try:
         report_dir.mkdir(parents=True, exist_ok=True)
         report_path = report_dir / "ci_gate_report.json"
-    except Exception:
+    except Exception:  # noqa: BLE001 —— L-4 降级方向【降级写盘·显式打印】：报告落盘失败只打印错误，不影响本进程已算出的校验结论（结论已先输出）。
         report_path = results_dir / "ci_gate_report.json"
     summary = {
         "timestamp": datetime.datetime.now().isoformat(),

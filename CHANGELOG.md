@@ -2,6 +2,193 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.20.0] - 2026-12-03
+
+> **C26 轮：执行 C25 报告 §5 的 L-1~L-8 八项建议 + 连带发现并根治 3 项（D16 P0、D17 中、L-3 二次修复）。**
+> 八项中 6 项落地、2 项经实测判定**收益不成立**并记录依据（不做无效改动）。
+> 三项（L-1 / L-2 / L-7）由并行成员完成，五项由主理人接管完成
+> （原派单因 Token 上限中断，产物零落盘）。
+> 全部判据改动配「能红三段式」验证台（`tests/test_regression_judges.py`，
+> **21 → 29 项**：新增 D16-a、L1-a/b/c、L3-a、L7-a、L8-a/b）。
+> 收尾阶段又连带发现并根治 **D18（P0）**：pre-commit 的 ④ 契约门禁在 `set -u`
+> 下因全角冒号吞变量名而崩溃，从「校验」退化为「拦死一切成员MD提交」。
+>
+> **本轮的两轮返工值得记下**：L-3 第一版修法被主理人复核推翻（它把自证循环
+> 包装成了验证：判「是否提及门禁编号」冒充「门禁是否关闭」）；D17 则是复核时
+> 发现验证台自身有两处结构性假验证（参照版本选错 + 只看 `ok` 布尔值）。
+> 教训一致：**验证者的假绿比被验证者的假绿更难发现**，因为没人再验它。
+
+### Added（新增能力）
+- **L-7 禁词四源差集探针**（`scripts/contract_enforce.py`）。
+  新增 `--forbidden-source-diff` 子命令与 `check_forbidden_source_diff()`：
+  对「frontmatter 主真源 ↔ 用例级补充表（静态 + 断言级）」做**双向差集**。
+  方向 A（真源已覆盖但补充表残留）、方向 B（补充词被误并入真源 → 判据宽度被悄悄放宽）、
+  方向 C（真源解析失败 → fail-closed 判红）。
+  实测真实状态：方向 A 7 词、方向 B 0 命中、方向 C 11 条登记 → 判绿；
+  注入「之类的」进 frontmatter → 方向 B 精确判红；显式登记 `MERGED_INTO_SOURCE` 可解除。
+  已挂进 `self_gate.GATES`，成为发布门禁的一等公民。
+- **L-2 preflight 判据能红自测**（新增 `scripts/preflight_selftest.py`，19KB）。
+  针对 preflight 第 12/13/14/15 项判据做变异检测：4 个正向样本必须判绿 +
+  5 个变异样本必须判红，全部在 tempdir 内完成不污染仓库。实测 26s / RC=0。
+  主理人独立补段3：逐一变异四项判据代码本体，回归网均精确报红 → 确认「判据坏了能报」。
+- **L-8 Phase 5.5 治理收口阶段化**（`scripts/state_store.py` +
+  `agents/triz-invention-team-team-lead.md` + 新用例 `tests/cases/workflow-d-01.*`）。
+  C14 扩员新增的 evidence-curator / quality-diagnostician / knowledge-steward
+  三名成员此前在 SOP 中**零实质派单点**（存在但永不被调用）。
+  修法：`PHASE_NEXT` 补 `2.5` 与 `5.5` 两项；新增 `TERMINAL_PHASES` 终止阶段集合
+  （此前硬编码 `if phase < 5`，Phase 5.5 会被误当终止阶段）；
+  SOP 由「6阶段铁律」升为「7阶段铁律」，新增 Phase 5.5 三小节
+  （5.5a 证归档 / 5.5b 衡自新 / 5.5c 知续存，串行不可合并）+ 四项门禁 + 跳过条件。
+  配新回归用例 `workflow-d-01`（9 成员全链路 + 7 条断言），正样本 6/6 PASS，
+  抽掉 knowledge-steward 后 A2/A6 双判红。
+
+### Fixed（缺陷修复）
+- **D16【P0 · 主理人新发现】「防漏挂」判据自建立起从未在发布路径生效**
+  （`scripts/self_gate.py`）。缺陷形态：**判据存在 ≠ 判据生效**。
+  `check_gate_manifest()`（S-E69 双向差集）只挂在 `self_test()` 上，
+  而 `release-sync.sh:148` 与 `install_gate_hooks.py:66` 调的是**无参** `main_gates()`
+  → 发布链路对该缺陷完全盲（全仓无 CI）。
+  段1 取证：v2.18.0 包内注入带 `--self-test` 但未挂清单的 `__canary_gate.py` 后，
+  `python3 scripts/self_gate.py`（无参，即发布形态）输出 **18/18 通过、RC=0、
+  全文不提 canary**；同一包的 `--self-test` 却报 `❌ 漏挂`。
+  修法：`check_gate_manifest()` 提为独立判据并**同时接入 `main_gates()`**，
+  作为汇总第 21 项（"门禁清单双向差集"）。
+  段3 验证：同一 canary 下无参汇总输出 `❌ 门禁清单双向差集 RC=1` +
+  `结论：21/22 通过 —— ❌ 1 项失败，禁止发布` + 退出码 1 → **两个执行点均报红**。
+- **D16 连带缺陷：`--self-test` 自 v2.19.0 起恒红**。D9 只把 `discovered` 侧改双形态，
+  `listed` 侧仍写死 `argv[0] == "--self-test"` → `evolution_log.py` / `state_store.py`
+  （子命令形态）恒被判「漏挂」。段1 取证：`git checkout v2.19.0~1` 时
+  `✅ 双向差集为空` / `✅ 自测全通过`，HEAD 时 `❌ 自测失败 1 项`。
+  修法：抽模块级唯一真源 `SELFTEST_ARGV_FORMS` + `_is_selftest_argv()`，
+  发现侧与清单侧**共用同一判据**，杜绝「改了一侧忘了另一侧」漂移复发。
+- **L-4【中】`CHECK-RT-004` 是零判别力的幽灵断言**（`scripts/harness.py`）。
+  原判据 `os.path.isfile(HERE/harness.py)` **恒真**——该函数就跑在 harness.py 内，
+  文件必然存在 → 该项永远 `AUTO_PASS`。
+  修法：改判「统一入口**能力**」——必须同时暴露 `verify` 子命令注册与
+  `self_test` 函数定义，且用 **AST** 解析而非字面串探测。
+  配套：35 处裸 `except` 全部补降级方向论证（分 6 类：跳过单条 7 / fail-closed 阻断 6 /
+  降级警告 1 / 返回 None 1 / 直接返回 4 / 其它 16），裸捕获 35 → 0。
+- **L-3【中】A3 门禁判定是自证循环**（`scripts/run_regression.py`）——**两版修法，
+  第一版被主理人复核推翻，第二版才落地**。
+  缺陷：A3 读 `state.gates` 布尔值 → 但该布尔值也是主理人自己写进 state 的，
+  「检验」与「背书」不可区分。
+  - **第一版（已废弃）**：从 `_VERIFY.md` 用 `re.search(r"G3|C1-C8|…")` 取证"门禁语义"。
+    主理人复核实测推翻：该正则测的是「**是否提及**门禁编号」，与「门禁是否关闭」无关。
+    段1 取证：一份逐条写明「G1 ❌ 未完成 / G2 ❌ 驳回 / G3 ❌ 全部未确认 / G4 ❌ 未执行 /
+    G5 ❌ 超契约」的汇编，第一版判据**全数判为「已印证」→ A3 PASS**。
+    即它把自证循环**包装成了验证**，比原缺陷更危险（原缺陷只是没验，它谎称验过了）。
+  - **第二版（已落地）**：只认 `## G<n>` **段落标题末尾的状态标记**——✅/⚠ = 关闭，
+    ❌/⛔/✗/× = 未关闭，无标记或同标题内符号自相矛盾 = 不可判定（不计为通过）。
+    不认「正文出现 ✅」，因为正文天然会有「上一轮 ❌ 本轮已修复」这类对比句。
+  - 段1/段2/段3：v2.17.0 同一分歧样本 `MISSED`（判绿，假绿）→ 当前包 `CAUGHT`
+    （分歧判红 + 一致判绿**双向**）。求值器 `L3-a` 相应从「抹掉 G3 字样」改造成
+    真实双向样本（旧求值器结构上假通过，见 D17）。
+  - **能力边界已写入 `tests/README.md`**：两份载体都由主理人写，「独立」只到
+    「独立载体」这一层，**不独立到人**。能抓前后矛盾，抓不到「两份一致地错」。
+    真实归档 `a01/_VERIFY.md:9` 的 G3 标题标 ✅、正文写「**未经真人逐项确认**」——
+    标题符号优先，判据读不到正文的保留意见。**A3 绿 ≠ 门禁真关了。**
+- **D17【中 · 主理人复核发现】能红三段式验证台自身有两处结构性假验证**
+  （`tests/test_regression_judges.py` + `tests/README.md`）。
+  缺陷形态：**求值器也会假绿**——它验的不是它声称验的东西。
+  - **①参照版本选错**：README 指引 `--ref /tmp/triz-v2180`，而 v2.18.0 正是修
+    D1–D6 的那个提交 → D1–D6 的段1 期望（修复前的错误判定）**全部落空**，
+    一次跑出 10 项「不符」。危险在于噪声长期存在会让人对「不符」脱敏，
+    后续真缺陷（如本轮 D16）淹没其中。
+    修法：改用 v2.17.0（29/29 符合预期），并把「ref 必须早于本轮全部待验缺陷的
+    修复提交」写成选 ref 的判据 + `git log -S<特征串>` 的确认方法。
+  - **②`D8-a` 只看 `ok` 布尔值**：v2.17.0 在同一变异下也返回 `ok=False`，但 issues
+    是无关的「VERIFY 交付包核验清单节 ❌ / VERIFY 引用三要素抽查 ❌」——禁词真源
+    解析失败本身仍被静默吞掉（真 fail-open）。只看 `ok` 会把**碰巧判红**当成
+    fail-closed，期望值 `pre=FAILOPEN` 因此永远不符。
+    修法：改判「`ok=False` **且** issues 含禁词真源解析相关理由」，新增中间态
+    `UNRELATED_RED`；v2.17.0 实测归该态、当前包 `FAILCLOSED`，两态可区分。
+  - 教训：**「判据能红」的证明里，不能有一个环节是「碰巧红了」或「因为别的原因红了」。**
+- **L-1【中】禁词豁免只支持文件级，不支持行级**（`scripts/contract_enforce.py`）。
+  成员产出中标注 `[实测]` / `[INFERRED]` 的行仍被整体判红，而该标注在
+  `docs/CONTRACT_ENFORCEMENT.md:69` 与 `skills/triz-matrix/SKILL.md:61` 中是明确契约。
+  修法：实现**行级豁免**——用 `cleaned[:m.start()].count("\n")` 把命中位置换算成行号，
+  仅当该行含 `EXEMPT_MARKERS` 才放行，不跨行扩散（`bisect_right` 精确定位）。
+  三段式：L1-a 标记行放行（旧版判红）/ L1-b 无标记行仍命中（防一刀切放水）/
+  L1-c 同文档内标记行放行 + 无标记行命中（证明是行级而非文件级）。
+
+- **D18【P0 · 主理人新发现】pre-commit 契约门禁在 `set -u` 下崩溃，退化为「拦死一切成员MD提交」**
+  （`~/.workbuddy/git-hooks/pre-commit`，4 包共享：triz / viral-evo-lab /
+  research-orchestration-team / smart-textbook-team）。
+  两处独立缺陷，均已实测取证：
+  - **D18-① 全角冒号吞变量名**。第 82 行原文
+    `echo "❌ … 契约门禁未通过（$f · member=$MEMBER）："`——末尾全角「）」的
+    UTF-8 尾字节被 bash 并入变量名，`set -u` 下报
+    `pre-commit: line 82: MEMBER<0xef 0xbc>: unbound variable` 并 exit 1。
+    最小复现（3 行脚本，仅含该行 echo）：`hooktest.sh: line 7: MEMBER\ufffd: unbound variable`。
+    后果：④ 门禁从「校验内容」退化成「任何触及 `T-*__<member>.md` 的提交一律崩掉」，
+    且报错指向 shell 内部而非契约本身，极易被误诊为内容违规（本轮主理人初判
+    即误以为在报信封违规）。修法：`${MEMBER}` 显式定界。
+  - **D18-② 回归夹具被当作真实产出受审**。④ 门禁用
+    `git diff --cached --name-only | grep -E "T-[0-9]+-[^/]+__(.+)\.md$"`
+    匹配**路径后缀**，夹具文件 `tests/baselines/_plan-d01-neg/T-…__<member>.md`
+    文件名形态与真实产出完全一致 → 被当成员产出去审。而负样本是**故意违规**的，
+    必然判红（实测 `RC=1`）。
+    修法：在 ④ 门禁加 `case` 跳过 `tests/baselines/_*`，与 ① 信封门禁既有豁免约定
+    （`scripts/agent_ci_gate.py:511` 的 `p.startswith("_")`）对齐——
+    下划线前缀目录 = 夹具/归档区，本来就已在 ① 里被排除，④ 属于漏对齐。
+    配套：夹具目录 `plan-d01-{pos,neg}` → `_plan-d01-{pos,neg}`（`git mv` 保留历史），
+    求值器路径与交付报告同步更新。
+  - 教训：**同一个仓库里两条门禁对「什么是产出」的判据必须同源**。① 早就有
+    下划线豁免、④ 没有，这种「约定写在 A 处、B 处不认」的分歧，会在下一次
+    新增夹具时以「门禁崩了」的形式爆出来，而真实错误信息指向别处。
+
+### Changed（变更）
+- **L-8 判据显示层与判据层脱节修复**（`scripts/run_regression.py`）。
+  `check_all_members_landed` 硬编码「6 成员」字样，expect 改成 9 人后输出仍显示
+  「6 成员全部落盘」——读报告会被误导。修法：成员数从 `expect` 动态取。
+- **L-8 新增 `all_members` 断言模式**（`scripts/run_regression.py`）。
+  原 `any_member` 按 `T-*__{mid}.md` glob，而全团队用例的 `target_member=full-team`
+  不是真实成员 ID → glob 必然落空。新增 `all_members` 模式（glob `T-*__*.md`
+  后逐个正则扫描），供「全团队产出都要含某语义锚点」类断言使用。
+- `tests/test_regression_judges.py`：「能红三段式」验证台由 21 项扩至 **27 项**。
+- 版本号 2.19.0 → **2.20.0**（5 个版本位同步，`version_consistency.py` PASS）。
+
+### Decided Not to Change（实测判定收益不成立，不做改动）
+- **L-5【建议】三项性能优化**。经 profiling 实测：
+  禁词扫描耗时 1.80ms，占 L2 全流程 69min 的 **0.0004%**；
+  三项优化（预编译正则缓存 / 单次遍历替多次 / 真源解析结果缓存）合并收益
+  仍低于测量噪声。且改动都会触碰判据核心路径、引入回归风险。
+  **结论：profile 先于优化**——不改。依据已写入本 CHANGELOG（防止下一轮再被提出来）。
+- **L-6【建议】`workflow-b-01.expected.json` 的 `allow_note` 死字段**。
+  该字段无任何读取方（全仓 grep 确认），删除后断言数 8→8 不变、判定零漂移。
+  已删除（属清理而非能力变更，故记于此节）。
+
+### Verified（验证）
+- `scripts/self_gate.py`（无参 · 发布路径）：**22/22 通过**（19 门禁 + 2 基线 + 1 内联差集）
+- `scripts/self_gate.py --self-test`：**全通过**（含宿主接入 S-E71 防幽灵执行点）
+- `scripts/harness.py --self-test`：**全通过**（含 CHECK-RT-004 两个入口的变异判别力）
+- `scripts/preflight_selftest.py`：**全通过**（4 正向 + 5 变异，9 组双向断言，26s / RC=0）
+  · 主理人独立补段3：逐一变异第 12/13/14/15 项判据代码本体，回归网均精确报红 RC=1
+- `scripts/contract_enforce.py --forbidden-source-diff`：方向 A 7 词 / 方向 B **0 命中** /
+  方向 C 11 条登记 → 判绿；注入「之类的」进 frontmatter → 方向 B 精确判红
+- `scripts/run_regression.py` 裸捕获：`grep -c "except Exception"` = **66**，
+  其中无 `# noqa` 论证的 = **0**
+- `scripts/agent_ci_gate.py --strict`（pre-commit ①）：**信封 10 个全合规、failed 0、合规率 100%**
+  · D18 修复前该项实测为 `failed=15`、`总信封: 10`、`合规率 125.0%`——注意
+  `failed(15) > 总信封(10)` 本身说明汇总计数口径不一致（`grand_total` 与实际
+  逐项计数不同源），**该口径缺陷本轮未修**，仅如实登记于此（不影响 failed=0 的结论）。
+- `pre-commit` 全 4 项门禁端到端：**RC=0 通过**（① 信封 / ② 语法 / self_gate / ④ 契约 / ③ 装配链）
+  · D18 修复前：④ 门禁对任意 `T-*__*.md` 触碰即崩（`unbound variable`），提交被拦
+- `tests/test_regression_judges.py --stage post`：**29/29 符合预期**
+- `tests/test_regression_judges.py --stage pre --ref /tmp/triz-v2170`：**29/29 符合预期**
+  （D17 修正参照版本后的结果。用旧指引的 v2.18.0 会跑出 10 项虚假「不符」）
+- `scripts/version_consistency.py --self-test`：**全通过**（5 位一致 2.20.0）
+- `python3 -m compileall -q scripts/ tests/`：RC=0
+- `scripts/preflight_check.py --expert-dir .`：可启动（警告 5 项，均为未传可选参数）
+- **判定零漂移**（判据改动未改变历史归档判定；对比改造前快照 `/tmp/triz-c26-baseline/pre_change.json`）：
+  | 归档样本 | 改前 | 改后 | 详情文本变化 |
+  |---|---|---|---|
+  | `tests/baselines/l2-full-a01` | 7/7 | 7/7 | A3 补「⚠ 仅登记核验，无 state.json 故未校验关闭状态」 |
+  | `tests/baselines/l1-analyst-b01` | 7/8 | 7/8 | 无 |
+  | `outputs/regression-rerun-20261201/a01` | 6/7 | 6/7 | A3「…交叉印证一致」→「…标题标记一致」 |
+  两处文本变化均为**诚实度提升**（把「能力缺口」与「真交叉校验」区分开），
+  非判定漂移；A7 的诚实 FAIL（未闭合 7 条）保持不变——未为跑绿虚报。
+
 ## [2.19.0] - 2026-12-02
 
 > **基于 L2 真实运行数据（outputs/regression-rerun-20261201/a01，6 成员实跑）的系统性诊断，

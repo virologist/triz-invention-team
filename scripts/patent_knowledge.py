@@ -72,7 +72,7 @@ def _load_kb():
             if line:
                 try:
                     entries.append(json.loads(line))
-                except Exception:
+                except Exception:  # noqa: BLE001 —— L-4 降级方向【跳过单条·偏松但可接受】：单条专利记录解析失败只跳过该条，收库过滤基于其余条目。
                     continue
     return entries
 

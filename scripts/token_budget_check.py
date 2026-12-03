@@ -139,7 +139,7 @@ def meter_run(run_dir, ledger=False, conservative=False, global_budget=120_000):
         if mm:
             try:
                 env = json.loads(mm.group(1))
-            except Exception:
+            except Exception:  # noqa: BLE001 —— L-4 降级方向【降级为空字典·显式】：环境变量读取失败退化为空 dict，预算按默认值计算并在输出中体现。
                 env = {}
         met = env.get("metrics") or {}
         self_ms = met.get("duration_ms")

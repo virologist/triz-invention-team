@@ -210,7 +210,7 @@ def scan_grade_counts(md_path):
     try:
         with open(md_path, encoding="utf-8") as f:
             text = f.read()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级记录·显式】：判定异常写入 detail.error，随定级结果一并返回。
         detail["error"] = str(e)
         detail["verdict"] = "unreadable"
         return 0, 0, detail

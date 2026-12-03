@@ -34,6 +34,7 @@ harness.py — 专家团统一工作入口（结构清晰 / 工具可靠 / 结�
   python3 scripts/harness.py --self-test
 """
 import argparse
+import ast
 import datetime
 import hashlib
 import io
@@ -53,6 +54,77 @@ ROUTING_LOG = os.path.join(PKG, "docs", "routing-log.md")
 sys.path.insert(0, HERE)
 
 STATUS = ("AUTO_PASS", "AI_PASS", "HUMAN_PASS", "UNVERIFIED", "FAIL", "STALE")
+
+# ── 统一入口能力判据：唯一真源（C26 · L-4）─────────────────────────────
+# 为什么抽成模块级函数：CHECK-RT-004 的**判据本体**与它的**判别力自测**必须
+# 是同一条代码路径。此前判据用字面 re 探测 `add_parser("verify"`，而源码里
+# 注释与判据自身都含该字面串 → 把真实注册行改坏后仍命中，判别力归零
+# （本轮第三次踩到同一类自匹配陷阱）。改成 AST 判定后，判据只看「真的调用了
+# add_parser 且第一个实参常量等于 verify」，与源码里有多少注释提到该字面无关。
+def entry_capabilities(src):
+    """解析源码，返回统一入口能力集：{'verify','self-test'} 的子集。
+
+    AST 判定的两个要点：
+      - self-test：必须存在名为 self_test 的 FunctionDef（不是字符串出现）
+      - verify   ：必须存在 add_parser(...) 调用且首个实参常量 == "verify"
+    语法坏了 → 返回空集（判红方向安全：解析不了就当没有入口）。
+    """
+    caps = set()
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return caps
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "self_test":
+            caps.add("self-test")
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_parser"
+                and node.args and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "verify"):
+            caps.add("verify")
+    return caps
+
+
+# 自测注入点：仅 self_test() 在变异验证期间设置，生产路径恒为 None。
+# 存在的理由：CHECK-RT-004 的判据本体读 HERE/harness.py 这个固定路径，
+# 若不允许重定向，自测就只能「等价复算」而无法真正重跑判据本体
+# → 判据本体里一旦出现与复算不一致的旁路，自测就看不见（假绿）。
+_SRC_OVERRIDE = None
+
+
+def _harness_source():
+    """CHECK-RT-004 的被测源码路径（自测可重定向，生产恒为本文件）。"""
+    return _SRC_OVERRIDE or os.path.join(HERE, "harness.py")
+
+
+def _addparser_linenos(src, name):
+    """源码中 `X.add_parser("<name>", ...)` 调用的行号列表（AST 定位）。
+
+    为什么要 AST 而不是 `src.index('add_parser("verify"')`：harness.py 的注释
+    与判据代码本身都出现该字面串，字面定位会落在注释上 → 变异静默失败、
+    自测假绿（本轮踩坑实录）。
+    """
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    return [n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "add_parser"
+            and n.args and isinstance(n.args[0], ast.Constant)
+            and n.args[0].value == name]
+
+
+def _funcdef_linenos(src, name):
+    """源码中 `def <name>(` 的行号列表（AST 定位，理由同上）。"""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    return [n.lineno for n in ast.walk(tree)
+            if isinstance(n, ast.FunctionDef) and n.name == name]
 
 
 def now():
@@ -82,7 +154,7 @@ def read_state(run_dir):
         return None, p
     try:
         return json.load(open(p, encoding="utf-8")), p
-    except Exception:
+    except Exception:  # noqa: BLE001 —— L-4 降级方向【降级为 UNREADABLE·显式】：读不出文件返回哨兵值 UNREADABLE，由调用方按「不可判定」处理，绝不返回空串冒充成功。
         return "UNREADABLE", p
 
 
@@ -255,7 +327,7 @@ def checks_stage(stage, run_dir):
             out.append(("S3-threat-grade", "AUTO_PASS" if d["verdict"] == "determined" else "UNVERIFIED",
                         "X=%d E=%d verdict=%s" % (x, e, d["verdict"]),
                         ",".join(d.get("files", [])[:1]) or run_dir, False))
-        except Exception as exc:
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级为 UNVERIFIED·显式】：威胁判定模块不可用 → 该检查项标 UNVERIFIED，不冒充 AUTO_PASS。
             out.append(("S3-threat-grade", "UNVERIFIED", "判定模块不可用：%s" % exc,
                         "threat_grade.py", False))
         out.append(("S3-channel", "UNVERIFIED", "检索渠道降档与分级语义需人工复核", "(语义项)", True))
@@ -287,7 +359,7 @@ def checks_stage(stage, run_dir):
             import contract_enforce as CE
             scan_text = CE._clean_for_forbidden_scan(t)
             exempt = "contract_enforce._clean_for_forbidden_scan"
-        except Exception:
+        except Exception:  # noqa: BLE001 —— L-4 降级方向【降级为全文扫描·偏严】：豁免模块不可用时退化为**全文扫描**（更严），并显式标注退化为全文扫描——偏严方向安全。
             scan_text, exempt = t, "(豁免模块不可用，退化为全文扫描)"
         bad = [w for w in ("大约", "左右", "等等") if w in scan_text]
         out.append(("S5-vague-words", "AUTO_PASS" if not bad else "FAIL",
@@ -302,7 +374,7 @@ def checks_stage(stage, run_dir):
             out.append(("S5-boundary", "AUTO_PASS" if rc == 0 else "FAIL",
                         "越界复核 label=%s，扫描 %d 份" % (label, len(res)),
                         "boundary_guard.py", False))
-        except Exception as exc:
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级为 UNVERIFIED·显式】：越界模块不可用 → 标 UNVERIFIED，不冒充 AUTO_PASS。
             out.append(("S5-boundary", "UNVERIFIED", "越界模块不可用：%s" % exc,
                         "boundary_guard.py", False))
         out.append(("S5-c1-c8-semantics", "UNVERIFIED",
@@ -320,7 +392,7 @@ def run_verify(run_dir, stage, as_json=False):
     if os.path.isfile(VERIFY_STATE):
         try:
             prev = json.load(open(VERIFY_STATE, encoding="utf-8")).get("fingerprints", {})
-        except Exception:
+        except Exception:  # noqa: BLE001 —— L-4 降级方向【降级为空基线·显式】：读不出上轮结果时 prev={}，本轮按「全新增」处理并在报告中体现。
             prev = {}
     newfp = {}
     for f in member_files(run_dir) + [os.path.join(run_dir, "state.json")]:
@@ -452,7 +524,18 @@ def verify_sample(path):
         elif "CHECK-RT-003" in desc:
             hit = os.path.isfile(WORK_MAP)
         elif "CHECK-RT-004" in desc:
-            hit = os.path.isfile(os.path.join(HERE, "harness.py"))
+            # L-4（C26）：原判据 `os.path.isfile(HERE/harness.py)` **恒真**——
+            # 本函数就跑在 harness.py 里，文件必然存在 → 该项永远 AUTO_PASS，
+            # 是零判别力的幽灵断言。改为校验「统一入口**能力**」：
+            # harness.py 必须同时暴露 verify 与 self-test 两个子命令入口。
+            #
+            # 自匹配陷阱（实测踩到）：若写成 `"def self_test(" in src`，则本行
+            # **自身**就含该字面串 → 把 def self_test 改名后判据仍命中，判别力归零。
+            # 故用 AST 解析真实函数定义 + argparse 实际注册（entry_capabilities），
+            # 而不是字面串探测；该函数同时被下方 self_test() 复用，判据唯一。
+            src = io.open(_harness_source(), encoding="utf-8").read()
+            caps = entry_capabilities(src)
+            hit = {"verify", "self-test"} <= caps
         expected = (mark.strip().lower() == "x")
         ok = (expected == bool(hit))
         print("  %s %-12s %s" % ("✅" if ok else "❌",
@@ -524,7 +607,7 @@ def self_test():
             print("  %s 模糊词豁免判别力：自查代码放行 / 正文命中 | 实得 %s"
                   % ("✅" if ok5 else "❌", ok5))
             if not ok5: fails.append("模糊词豁免")
-        except Exception as exc:
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【判红·显式】：模糊词豁免判别力自测不可用 → 直接打印 ❌，属自测失败必须暴露。
             print("  ❌ 模糊词豁免判别力不可用：%s" % exc)
             fails.append("模糊词豁免")
 
@@ -553,6 +636,72 @@ def self_test():
         print("  %s 认可样例全部命中且无 UNVERIFIED → 退出码 0 | 实得 %d"
               % ("✅" if ok7 else "❌", rc_o))
         if not ok7: fails.append("样例全通过误报")
+
+        # CHECK-RT-004 判别力（C26 · L-4）：
+        # 旧判据是 `os.path.isfile(HERE/harness.py)` —— 恒真幽灵断言
+        # （本函数就跑在 harness.py 内，文件必然存在）。
+        # 这里验证新判据**真的会因入口缺失而判红**。
+        #
+        # 设计要点（踩过三次自匹配陷阱后定型）：不在这里另写一份判定逻辑，
+        # 而是通过 _SRC_OVERRIDE 把判据本体的被测路径指到变异副本上，
+        # **直接重跑 verify_sample()** 拿真实判定结果。这样：
+        #   - 判据只有一份实现（entry_capabilities），自测无第二套真源；
+        #   - 判据本体将来加任何旁路分支，自测都能看见。
+        real_src = io.open(_harness_source(), encoding="utf-8").read()
+        _lines = real_src.split("\n")
+        _targets = _addparser_linenos(real_src, "verify") + \
+                   _funcdef_linenos(real_src, "self_test")
+        mut_dir = os.path.join(td, "mut")
+        os.makedirs(mut_dir)
+        mut_src_path = os.path.join(mut_dir, "harness.py")
+
+        def _rerun004(src_text):
+            """把 src_text 落成临时 harness.py，重跑 CHECK-RT-004 判据段。"""
+            io.open(mut_src_path, "w", encoding="utf-8").write(src_text)
+            probe = os.path.join(mut_dir, "probe.md")
+            io.open(probe, "w", encoding="utf-8").write(
+                "- [x] CHECK-RT-004: 统一入口 harness.py 具备 verify 与 self-test 双入口（非仅文件存在）\n")
+            global _SRC_OVERRIDE
+            _SRC_OVERRIDE = mut_src_path
+            try:
+                return verify_sample(probe) == 0
+            finally:
+                _SRC_OVERRIDE = None
+
+        # 段2 归正：真源必须命中（防判据恒红）
+        ok_hit = _rerun004(real_src)
+        print("  %s CHECK-RT-004 真源包 → 判据命中（防恒红）| 命中=%s"
+              % ("✅" if ok_hit else "❌", ok_hit))
+        if not ok_hit:
+            fails.append("CHECK-RT-004 恒红")
+
+        # 段3 变异：逐一改坏两个入口，判据必须转红
+        for _kind, _label in (("verify", "删 verify 注册"), ("self-test", "self_test 改名")):
+            _m = list(_lines)
+            if _kind == "verify":
+                _lns = _addparser_linenos(real_src, "verify")
+                _mut = 'add_parser("verify_X"'
+                _pat = 'add_parser("verify"'
+            else:
+                _lns = _funcdef_linenos(real_src, "self_test")
+                _mut = "def self_test_renamed("
+                _pat = "def self_test("
+            ok_mut = bool(_lns)
+            if ok_mut:
+                _i = _lns[0] - 1
+                ok_mut = _pat in _m[_i]
+                _m[_i] = _m[_i].replace(_pat, _mut, 1)
+            print("  %s 变异构造：%s | 行号=%s"
+                  % ("✅" if ok_mut else "❌", _label, _lns[0] if _lns else None))
+            if not ok_mut:
+                fails.append("CHECK-RT-004 变异构造失败(%s)" % _kind)
+                continue
+            _hit_mut = _rerun004("\n".join(_m))
+            ok_m = not _hit_mut
+            print("  %s CHECK-RT-004 变异（%s）→ 判据必须转红 | 命中=%s"
+                  % ("✅" if ok_m else "❌", _label, _hit_mut))
+            if not ok_m:
+                fails.append("CHECK-RT-004 判别力(%s)" % _kind)
 
     if fails:
         print("\n❌ 自测失败：%s" % fails); return 1

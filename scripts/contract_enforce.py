@@ -13,6 +13,7 @@ contract_enforce.py — P0-S1-1 契约执行门禁
 退出码：0=全过 1=有违反 2=参数错（CYCLE-1 S-E15：违规默认即 1，无需 --exit-on-fail）
 """
 import argparse
+import bisect
 import json
 import re
 import sys
@@ -216,6 +217,268 @@ def check_three_source_drift(member_id, doc_text=None, injected_patterns=None):
     return drift, f"{len(pats)} 条禁词·镜像 {len(mirror)} 条"
 
 
+# ══════════════════ 禁词四源差集探针（L-7 · 2026-12-03）══════════════════
+# 背景（实测事实）：禁词实际有**四个来源**，文档曾声称「唯一真源=frontmatter」——与实现不符：
+#   源①主真源    agents/<member>.md frontmatter forbidden_phrases（9 成员逐份）
+#   源②静态补充  scripts/contract_enforce.py 的 CLAIMS_BANNED（权项 A 区 8 词）
+#   源③静态补充  scripts/harness.py 的 S5 模糊词表（3 词）
+#   源④断言级补充 tests/cases/*.expected.json 的 forbidden_regex 静态 patterns
+# 实测：补充表贡献了 **frontmatter 全无的词**（如 之类的/最好/优选/若干/等等/快速）
+#   → 补充表**有实际判别价值**（补真源盲区），**不可删**；口径改为「主真源 + 用例级补充表」。
+#
+# 探针目的：防「补充表被误当真源编辑」——
+#   有人把补充表里的词复制进某成员 frontmatter → 该成员判据宽度被**悄悄放宽**
+#   （frontmatter 是主真源，词一旦进了它，就对该成员的**全部产出**生效，
+#     而补充表原本只在特定作用域（权项 A 区 / S5 权项正文）生效）。
+#
+# 双向差集判定：
+#   方向A（合法补充·登记不判红）：补充词在**所有**成员 frontmatter 都没有 → 正常状态
+#   方向B（误当真源编辑·**判红**）：补充词已被并入某成员 frontmatter，且**未显式登记**
+#   方向C（纯真源词·登记不判红）：frontmatter 有、补充表没有 → frontmatter 是主真源，正常
+#
+# 解除方式（合法单源化的**唯一路径**）：把该词登记进 MERGED_INTO_SOURCE（写明并入的成员），
+#   探针即不再判红。登记表是**显式声明**（词→成员），不是词表副本 → 不与补充表漂移。
+#   选择「集中登记」而非「在补充表里加 # 已并入真源 标记行」的理由：
+#     (a) tests/cases/*.expected.json 是 **JSON**，无法承载注释标记；
+#     (b) 源③ 位于 harness.py，而 harness.py 是**被测对象**（治理约束要求不动），
+#         在其词表上加标记即等于改动被测对象；
+#     (c) 单一登记处便于评审（谁把哪个词并进了谁，一眼可查），
+#         分散标记则需逐个补充表扫描才知全貌。
+
+# 权项 A 区禁用词（源②）：原为 _check_claims_banned 的局部表，提升为模块级常量，
+# 使差集探针能直接消费**真源表**（不做源码正则反解 → 不与实现漂移）。
+# 词集内容**逐字未变**（A07 等基线判定结果不受影响）。
+CLAIMS_BANNED = ["大约", "左右", "之类的", "最好", "优选", "若干", "高效", "大幅"]
+
+# 「有意重叠」登记表：词 → 已并入真源的成员列表。
+# 登记 = 显式声明「这些成员确实要禁它」；补充表保留它只作**作用域限定**
+# （权项 A 区 / S5 权项正文）或历史冗余。
+# 未登记的新增重叠 = 误当真源编辑 → 方向B 判红。
+MERGED_INTO_SOURCE = {
+    "大约": ["disclosure-architect", "evidence-curator"],
+    "左右": ["contradiction-analyst", "patent-search-scout", "patent-attorney-writer"],
+    "高效": ["patent-attorney-writer"],
+    "大幅": ["patent-attorney-writer"],
+}
+
+
+def _extract_harness_s5_words():
+    """从 scripts/harness.py 抽取 S5 模糊词表（源③）。
+
+    **不修改 harness.py**（它是被测对象）→ 按其现有写法反解；
+    抽取不到 → 返回 (None, 错误) → 探针 fail-closed（不可判定 ≠ 放过）。
+    """
+    path = PKG / "scripts" / "harness.py"
+    if not path.is_file():
+        return None, "scripts/harness.py 不存在"
+    text = path.read_text(encoding="utf-8")
+    m = re.search(r'for w in \(([^)]*)\) if w in scan_text', text)
+    if not m:
+        # 兜底：以 S5 模糊词判据的输出标签为锚，向前回溯最近的词组元组
+        idx = text.find('"S5-vague-words"')
+        if idx >= 0:
+            seg = text[max(0, idx - 800):idx]
+            m = re.search(r'for w in \(([^)]*)\)', seg)
+    if not m:
+        return None, "未找到 S5 模糊词表（for w in (...) if w in scan_text）"
+    words = re.findall(r'"([^"]+)"', m.group(1))
+    if not words:
+        return None, "S5 模糊词表解析为空"
+    return words, None
+
+
+def _extract_case_assertion_words():
+    """从 tests/cases/*.expected.json 抽取 forbidden_regex 断言的**静态** patterns（源④）。
+
+    返回 ({(文件名:断言ID): [patterns]}, 错误串)。目录缺失/解析失败/零命中 → 报错
+    （探针 fail-closed：补充表读不到 = 无法判定方向B ≠ 放过）。
+    """
+    cases_dir = PKG / "tests" / "cases"
+    if not cases_dir.is_dir():
+        return None, "tests/cases 目录不存在"
+    out = {}
+    for p in sorted(cases_dir.glob("*.expected.json")):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 —— 门禁必须 fail loud
+            return None, "%s 解析失败：%s" % (p.name, e)
+        for a in data.get("assertions") or []:
+            if a.get("type") != "forbidden_regex":
+                continue
+            pats = a.get("patterns") or []
+            if not pats:
+                continue
+            out["%s:%s" % (p.name, a.get("id"))] = list(pats)
+    if not out:
+        return None, "tests/cases 未找到 forbidden_regex 静态 patterns"
+    return out, None
+
+
+def _collect_supplement_sources():
+    """抽取三处补充表（源②③④）的词。返回 (sources, errors)。
+
+    sources: [{"label":…, "file":…, "words":[…]}]
+    errors:  解析失败原因（非空即 fail-closed）
+    """
+    sources = [{
+        "label": "静态补充·权项A区禁用词",
+        "file": "scripts/contract_enforce.py:CLAIMS_BANNED",
+        "words": list(CLAIMS_BANNED),
+    }]
+    errors = []
+
+    words, err = _extract_harness_s5_words()
+    if err:
+        errors.append("源③ harness.py S5 模糊词表抽取失败：%s" % err)
+    else:
+        sources.append({"label": "静态补充·S5模糊词",
+                        "file": "scripts/harness.py", "words": words})
+
+    case_map, err = _extract_case_assertion_words()
+    if err:
+        errors.append("源④ 用例断言级补充抽取失败：%s" % err)
+    else:
+        for label, pats in sorted(case_map.items()):
+            sources.append({"label": "断言级补充·%s" % label,
+                            "file": "tests/cases/*.expected.json", "words": list(pats)})
+    return sources, errors
+
+
+def check_forbidden_source_diff(frontmatter_overrides=None, registry=None):
+    """禁词四源差集探针（方向A/B/C）——防「补充表被误当真源编辑」。
+
+    参数：
+      frontmatter_overrides  {member_id: [额外模式]} —— 仅供自测注入（模拟误编辑）；
+                             值为 None 表示模拟「该成员 frontmatter 解析失败」
+      registry              并入登记表（默认 MERGED_INTO_SOURCE），供自测注入
+
+    返回 (ok:bool, report:dict)：
+      ok=False 即**判红**（方向B 有命中，或真源/补充表不可解析 → fail-closed）
+    """
+    overrides = frontmatter_overrides or {}
+    reg = MERGED_INTO_SOURCE if registry is None else registry
+    report = {
+        "ok": True,
+        "errors": [],
+        "frontmatter": {},
+        "supplement_words": [],
+        "source_info": [],
+        "direction_a": [],
+        "direction_b": [],
+        "direction_c": {},
+        "registered": [],
+        "stale_registry": [],
+    }
+
+    # ── 源①主真源：逐成员解析 frontmatter（解析失败 → fail-closed）──────────
+    fm_text = {}
+    for mid in MEMBER_IDS:
+        if mid in overrides and overrides[mid] is None:
+            report["errors"].append("真源解析失败（注入）:%s" % mid)
+            continue
+        pats, err = _load_frontmatter_forbidden(mid)
+        if err:
+            report["errors"].append("真源解析失败:%s:%s" % (mid, err))
+            continue
+        if mid in overrides:
+            pats = list(pats) + list(overrides[mid] or [])
+        fm_text[mid] = pats
+        report["frontmatter"][mid] = pats
+    if report["errors"]:
+        report["ok"] = False
+        return False, report
+
+    # ── 源②③④补充表 ─────────────────────────────────────────────────────
+    sources, errors = _collect_supplement_sources()
+    report["source_info"] = [{"label": s["label"], "file": s["file"],
+                              "count": len(s["words"])} for s in sources]
+    if errors:
+        report["errors"].extend(errors)
+        report["ok"] = False
+        return False, report
+
+    sup_words = []
+    for s in sources:
+        for w in s["words"]:
+            if w not in sup_words:
+                sup_words.append(w)
+    report["supplement_words"] = sorted(sup_words)
+
+    # ── 方向A / 方向B 判定 ────────────────────────────────────────────────
+    # 命中判据：补充词以**字面**出现在该成员 frontmatter 模式串中（用 | 连接，
+    # 避免跨模式边界误匹配）。字面判据 = 「这个词被抄进去了」，保守（宁可多报）。
+    for w in sup_words:
+        hits = []
+        for mid, pats in fm_text.items():
+            if w in "|".join(pats):
+                hits.append(mid)
+        if not hits:
+            report["direction_a"].append(w)          # 合法补充（正常状态）
+            continue
+        allowed = list(reg.get(w) or [])
+        for mid in hits:
+            if mid in allowed:
+                continue
+            report["direction_b"].append({"word": w, "member": mid,
+                                          "allowed_members": allowed})
+        report["registered"].append({"word": w, "members": hits,
+                                     "allowed": allowed})
+
+    # ── 方向C：frontmatter 有、补充表没有的词（纯真源词·正常）──────────────
+    for mid, pats in fm_text.items():
+        pure = []
+        for p in pats:
+            atoms = [a.strip() for a in p.split("|") if a.strip()]
+            if not any(a in sup_words for a in atoms):
+                pure.append(p)
+        report["direction_c"][mid] = pure
+
+    # ── 登记表陈旧项（登记的词已不在补充表 / 成员已不再含该词）→ 登记不判红 ──
+    for w, members in reg.items():
+        if w not in sup_words:
+            report["stale_registry"].append({"word": w, "reason": "词已不在补充表"})
+            continue
+        for mid in members:
+            if mid not in fm_text:
+                report["stale_registry"].append({"word": w, "reason": "成员不存在:%s" % mid})
+            elif w not in "|".join(fm_text[mid]):
+                report["stale_registry"].append({"word": w, "reason": "成员已不含该词:%s" % mid})
+
+    if report["direction_b"]:
+        report["ok"] = False
+    return report["ok"], report
+
+
+def format_forbidden_source_diff(report):
+    """把探针报告格式化成可读文本（self-test / CLI 复用同一渲染）。"""
+    lines = []
+    lines.append("源①主真源（frontmatter）：%d 成员" % len(report["frontmatter"]))
+    for s in report["source_info"]:
+        lines.append("%s（%s）：%d 词" % (s["label"], s["file"], s["count"]))
+    lines.append("补充词合计（去重）：%d 词" % len(report["supplement_words"]))
+    for e in report["errors"]:
+        lines.append("  ❌ %s" % e)
+    if report["direction_a"]:
+        lines.append("  ✅ 方向A（合法补充·补充表有、全部成员 frontmatter 都没有）：%d 词 → %s"
+                     % (len(report["direction_a"]), "、".join(report["direction_a"])))
+    else:
+        lines.append("  ✅ 方向A（合法补充）：0 词")
+    if report["direction_b"]:
+        lines.append("  ❌ 方向B（误当真源编辑·补充词已被并入 frontmatter 且未登记）：%d 命中"
+                     % len(report["direction_b"]))
+        for h in report["direction_b"][:6]:
+            lines.append("       · 「%s」已并入 %s 的 frontmatter（登记豁免需写入 MERGED_INTO_SOURCE）"
+                         % (h["word"], h["member"]))
+    else:
+        lines.append("  ✅ 方向B（误当真源编辑）：0 命中")
+    n_c = sum(len(v) for v in report["direction_c"].values())
+    lines.append("  ✅ 方向C（纯真源词·frontmatter 有、补充表没有）：%d 条（正常，不判红）" % n_c)
+    if report["stale_registry"]:
+        lines.append("  ⚠️ 登记表陈旧项：%s"
+                     % "；".join("%s(%s)" % (x["word"], x["reason"]) for x in report["stale_registry"]))
+    return "\n".join(lines)
+
+
 CONTRACTS = _load_contracts()
 
 # 通用豁免标记——成员标注元数据后即使含禁词也通过
@@ -277,6 +540,77 @@ def _context_exempt(match, text):
 #   影响面需真实产出验证，故**不在本次直接修**——列入待审清单 L-1。
 #   本次仅删除零调用的死函数，避免留下"看起来在豁免、实际不豁免"的误导。
 #   EXEMPT_MARKERS / EXEMPT_WORDS 常量保留（待审项 L-1 要用）。
+
+# ── 行级元数据豁免（L-1 · 2026-12-03）────────────────────────────────────────
+# 契约依据：docs/CONTRACT_ENFORCEMENT.md:69（「实验表明」类断言须有出处或标注 [INFERRED]）
+#           skills/triz-matrix/SKILL.md:61（降级路径须登记 [INFERRED]/[矩阵无原理·已降级]）
+# 语义（管家节点裁决）：**行级**豁免——EXEMPT_MARKERS 标记所在行**整行**不参与禁词命中判定；
+#           该行之外的任何行含同样禁词**仍必须命中**。**不是**段级/文件级豁免。
+# 与既有机制的关系（两套并存，互不干扰）：
+#   - EXEMPT_WORDS / CONTEXT_EXEMPT / 反例引用豁免 → **上下文窗口**级（命中前后 30 字符）
+#   - 本机制 → **行**级（按命中位置映射回行号，再看该行是否带标记）
+# 防滥用（豁免过宽是本机制的主要风险，以下四道防护缺一不可）：
+#   1) 判定只认「标记是否落在命中所在行」——标记写在邻近行/段首**无效**；
+#   2) 命中跨越多行时，必须**跨越的每一行都带标记**才豁免（fail-closed 收紧，宁多报不漏报）；
+#   3) 豁免判定本身异常 → 一律按「未豁免」处理（判红），不得因豁免逻辑异常漏判禁词；
+#   4) 被豁免的命中**登记进 info.exempt_marker_hits** 并在 CLI 显式打印——
+#      豁免可见、可审计，不静默放行。
+
+
+def _line_exempt_flags(text):
+    """逐行判定该行是否含 EXEMPT_MARKERS 标记，返回与 text 行等长的布尔列表。
+
+    与 _line_starts() 严格对齐（同一套按 "\\n" 切分的口径），
+    保证「标记位下标」与「行号」一一对应。
+    """
+    return [any(marker in line for marker in EXEMPT_MARKERS)
+            for line in text.split("\n")]
+
+
+def _line_starts(text):
+    """返回每行的起始偏移列表（用于把命中位置映射回行号）。
+
+    与 text.split("\\n") 的分段数一致：文本含 n 个 "\\n" → n+1 行 → 长度 n+1。
+    """
+    starts = [0]
+    idx = text.find("\n")
+    while idx != -1:
+        starts.append(idx + 1)
+        idx = text.find("\n", idx + 1)
+    return starts
+
+
+def _hit_on_exempt_line(match, flags, starts):
+    """判定一次禁词命中是否落在「带元数据标记的整行」上（L-1 行级豁免）。
+
+    参数：
+      match  re.Match 对象（命中位置基于清洗后文本）
+      flags  逐行标记位列表（True = 该行含 EXEMPT_MARKERS 标记）
+      starts 每行起始偏移列表（命中位置 → 行号映射表）
+
+    返回 (exempt: bool, reason: str)：
+      exempt=True  → 命中整行都落在标记行内 → 放行（该行不参与禁词判定）
+      exempt=False → 命中落在未标记行（或跨行时任一行未标记）→ 仍算命中
+
+    fail-closed：任何判定异常 → 返回 (False, 原因)——
+      宁可多报一处命中交人工复核，也不因豁免逻辑异常漏判禁词。
+    """
+    try:
+        if not flags or not starts:
+            return False, "行级豁免元数据缺失（按未豁免处理·fail-closed）"
+        s = match.start()
+        e = max(match.end(), s + 1)          # 零宽匹配兜底：至少占 1 个字符
+        i0 = bisect.bisect_right(starts, s) - 1
+        i1 = bisect.bisect_right(starts, e - 1) - 1
+        i0 = max(0, min(i0, len(flags) - 1))
+        i1 = max(0, min(i1, len(flags) - 1))
+        spanned = list(range(i0, i1 + 1))
+        lines = ",".join(str(k + 1) for k in spanned)
+        if all(flags[k] for k in spanned):
+            return True, "命中整行落在元数据标记行内（清洗后行号 %s）" % lines
+        return False, "命中所在行未含元数据标记（清洗后行号 %s）" % lines
+    except Exception as exc:  # noqa: BLE001 —— 豁免判定异常一律 fail-closed
+        return False, "行级豁免判定异常（按未豁免处理·fail-closed）：%s" % exc
 
 
 def _clean_for_forbidden_scan(text):
@@ -423,8 +757,12 @@ def _check_claims_banned(out):
 
     范围：A07 等产出有明确分区——「A 区 权项+说明书+摘要」/「B 区 其余正文」/「C 区」。
     这里**只扫 A 区**（即"权利要求书"到"其余正文"前），B/C 区是自查节。
+
+    L-7（2026-12-03）：词表提升为模块级常量 CLAIMS_BANNED（源② 真源），
+      使四源差集探针能直接消费**同一张表**（不做源码正则反解 → 不与实现漂移）。
+      词集内容逐字未变。
     """
-    banned = ["大约", "左右", "之类的", "最好", "优选", "若干", "高效", "大幅"]
+    banned = CLAIMS_BANNED
     # A 区起：权利要求书/说明书/摘要 段；止：B 区或其他分区
     sec_a = ""
     for sec_name in ["权利要求书", "说明书", "摘要"]:
@@ -478,7 +816,9 @@ def check_member(member_id, output_text):
     c = CONTRACTS[member_id]
 
     issues = []
-    info = {"member": member_id, "forbidden_hits": [], "verification_results": [], "summary_warn": []}
+    # L-1：exempt_marker_hits 记录「因行级元数据标记而放行」的命中——豁免可见、可审计
+    info = {"member": member_id, "forbidden_hits": [], "verification_results": [],
+            "summary_warn": [], "exempt_marker_hits": []}
 
     # v2.19.0（D8）：禁词真源解析失败 → 禁词检查零覆盖 = fail-open。
     # 在函数内置防线（不只依赖 main 的批量路径），保证任何调用方都拿不到假绿。
@@ -493,11 +833,29 @@ def check_member(member_id, output_text):
 
     # 1) 禁词检测 —— 仅扫契约正文段（去掉附录/自检/纯表格/代码块/Python字面量）
     cleaned = _clean_for_forbidden_scan(output_text)
+    # L-1（2026-12-03）：行级元数据豁免的映射表——把命中位置映射回**清洗后行号**，
+    #   再看该行是否带 EXEMPT_MARKERS 标记（行级，不影响其他行）。
+    #   与 EXEMPT_WORDS / CONTEXT_EXEMPT（上下文窗口级）并存，两套机制互不干扰。
+    _exempt_flags = _line_exempt_flags(cleaned)
+    _line_starts_map = _line_starts(cleaned)
     for pat in c["forbidden"]:
         for m in re.finditer(pat, cleaned):
             window = cleaned[max(0, m.start() - 30):min(len(cleaned), m.end() + 30)].replace("\n", " | ")
             # 元数据豁免：analyst 表格内的"可授权可能性"列名（专有名词）
             if member_id == "contradiction-analyst" and "可授权可能性" in window and ("列" in window or "表头" in window):
+                continue
+            # L-1 行级元数据豁免：命中整行都落在带 [INFERRED]/[实测]/[KNOWN]/[证据: 等
+            #   标记的行上 → 该行不参与禁词判定（放行）；命中落在未标记行 → 仍算命中。
+            #   豁免结果登记进 info.exempt_marker_hits（可审计），不静默放行。
+            _exempt_line, _exempt_reason = _hit_on_exempt_line(
+                m, _exempt_flags, _line_starts_map)
+            if _exempt_line:
+                info.setdefault("exempt_marker_hits", []).append({
+                    "pattern": pat,
+                    "context": window,
+                    "reason": _exempt_reason,
+                    "line_hint": cleaned[:m.start()].count("\n") + 1,
+                })
                 continue
             # 通用豁免词："基本设计常识"等是讨论/引用而非使用
             if any(w in window for w in EXEMPT_WORDS):
@@ -559,7 +917,7 @@ def check_member(member_id, output_text):
             info["verification_results"].append({"name": name, "ok": bool(ok), "detail": str(detail)})
             if not ok:
                 issues.append(f"VERIFY {name}: {detail}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级记录·显式】：单个 _VERIFY 解析异常写入 issues，随校验结果一并呈现。
             issues.append(f"VERIFY {name} 异常: {e}")
             info["verification_results"].append({"name": name, "ok": False, "detail": f"异常: {e}"})
 
@@ -576,7 +934,19 @@ def main():
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     ap.add_argument("--llm-review", action="store_true",
                     help="U2 两级门禁：对机械命中的禁词输出 LLM 语义复核清单（主理人 VERIFY 用），不改变 exit code 语义")
+    ap.add_argument("--forbidden-source-diff", action="store_true",
+                    help="L-7：禁词四源差集探针（方向A合法补充/方向B误当真源编辑判红/方向C纯真源词）")
     args = ap.parse_args()
+
+    if args.forbidden_source_diff:
+        ok, report = check_forbidden_source_diff()
+        print("== 禁词四源差集探针（L-7）==")
+        print(format_forbidden_source_diff(report))
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        print("结论：%s" % ("✅ 四源差集正常（无补充词被误并入真源）" if ok
+                           else "❌ 存在补充词被误并入真源（方向B 命中）→ 判红"))
+        return 0 if ok else 1
 
     if args.self_test:
         # 用已知 L2 实测产物做自测 + 三源一致性检查（2026-11-07 单源化新增）
@@ -808,10 +1178,69 @@ def main():
                 ok_all &= mutant_detected
             finally:
                 _self.check_three_source_drift = src
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【判红·显式】：DRIFT_PROBE 自测探针异常 → 打印 ❌（自测失败必须暴露，不得静默）。
             print(f"  ❌ DRIFT_PROBE 探针执行异常：{e}")
             ok_all = False
         ok_all &= baseline_ok
+
+        # ── 自测5：禁词四源差集探针（L-7 · 2026-12-03）──────────────────────
+        # 目的：防「补充表被误当真源编辑」——补充词被复制进某成员 frontmatter →
+        #   该成员判据宽度被悄悄放宽（frontmatter 生效于该成员**全部**产出，
+        #   而补充表原本只在特定作用域生效）。
+        # 探针必须有**判别力**（能红），故本项做双向断言：
+        #   5a 基线：当前包无未登记重叠 → 不判红
+        #   5b 注入：把某个补充词并入某成员 frontmatter → **必须判红**
+        #   5c 反向：同一注入 + 显式登记（MERGED_INTO_SOURCE）→ 判绿（解除路径可用）
+        #   5d fail-closed：真源解析失败 → 判红（不可判定 ≠ 放过）
+        print("== 自测5：禁词四源差集探针（方向A/B/C）==")
+        try:
+            # 5a) 基线
+            base_ok, base_rep = check_forbidden_source_diff()
+            print("  %s 基线：%s" % ("✅" if base_ok else "❌",
+                                  format_forbidden_source_diff(base_rep).splitlines()[-1]
+                                  if base_rep["direction_b"] else "无未登记重叠"))
+            ok_all &= base_ok
+
+            # 5b) 注入：把补充表里的某个词并入某成员 frontmatter → 必须判红
+            inject_word = None
+            # 取一个「所有成员 frontmatter 都没有」的补充词（=方向A 的合法补充）
+            for w in base_rep.get("direction_a") or []:
+                inject_word = w
+                break
+            if not inject_word:
+                print("  ❌ 未找到可用于注入的补充词（方向A 为空）→ 探针无法自证判别力")
+                ok_all = False
+            else:
+                inject_member = MEMBER_IDS[0]
+                ok_inj, inj_rep = check_forbidden_source_diff(
+                    frontmatter_overrides={inject_member: [inject_word]})
+                hit = [h for h in inj_rep["direction_b"]
+                       if h["word"] == inject_word and h["member"] == inject_member]
+                detected = bool(hit) and not ok_inj
+                print(f"  {'✅' if detected else '❌'} 注入「{inject_word}」并入 {inject_member} "
+                      f"frontmatter → 探针必须判红（方向B 命中 {len(inj_rep['direction_b'])} 条）")
+                ok_all &= detected
+
+                # 5c) 反向：显式登记（合法单源化的解除路径）→ 判绿
+                reg = {k: list(v) for k, v in MERGED_INTO_SOURCE.items()}
+                reg[inject_word] = list(reg.get(inject_word) or []) + [inject_member]
+                ok_reg, reg_rep = check_forbidden_source_diff(
+                    frontmatter_overrides={inject_member: [inject_word]}, registry=reg)
+                reg_clear = ok_reg and not reg_rep["direction_b"]
+                print(f"  {'✅' if reg_clear else '❌'} 同注入 + 显式登记 MERGED_INTO_SOURCE"
+                      f"（「{inject_word}」→ {inject_member}）→ 探针判绿（解除路径可用）")
+                ok_all &= reg_clear
+
+            # 5d) fail-closed：真源解析失败 → 判红
+            ok_fc, fc_rep = check_forbidden_source_diff(
+                frontmatter_overrides={MEMBER_IDS[0]: None})
+            fc_ok = (not ok_fc) and bool(fc_rep["errors"])
+            print(f"  {'✅' if fc_ok else '❌'} 真源解析失败 → 探针判红"
+                  f"（fail-closed·不可判定≠放过，errors={len(fc_rep['errors'])}）")
+            ok_all &= fc_ok
+        except Exception as e:  # noqa: BLE001 —— L-4 降级方向【判红·显式】：四源差集探针异常 → 打印 ❌（fail-closed：不可判定≠放过）。
+            print(f"  ❌ 四源差集探针执行异常：{e}")
+            ok_all = False
         return 0 if ok_all else 1
 
     targets = []
@@ -871,6 +1300,11 @@ def main():
             #   需要打印 issues 时用 info["issues"]（结构化结果已含）。
             for h in r["forbidden_hits"]:
                 print(f"    🚫 FORBIDDEN  {h['context']}")
+            # L-1：行级元数据豁免的放行记录——显式打印，豁免可见可审计（不静默放行）
+            for h in r.get("exempt_marker_hits", []):
+                print(f"    ⭕ EXEMPT-LINE 行~{h['line_hint']} 模式「{h['pattern']}」已放行"
+                      f"（{h['reason']}）")
+                print(f"        上下文: …{h['context']}…")
             if args.llm_review:
                 for h in r.get("llm_review_hits", []):
                     print(f"    👁 LLM-REVIEW  行~{h['line_hint']} 模式「{h['pattern']}」")

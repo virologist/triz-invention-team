@@ -1,11 +1,17 @@
 # 契约执行门禁（P0-S1-1 配套文档）
 
-> **单源化声明（2026-11-07）**：禁止触发词的**唯一真源**是各成员 `agents/<id>.md` frontmatter 的
+> **单源化声明（2026-11-07）**：禁止触发词的**主真源**是各成员 `agents/<id>.md` frontmatter 的
 > `forbidden_phrases` 列表——`scripts/contract_enforce.py` 启动时**解析**该表执行，本文件仅作
-> 人类可读展示，**修改禁词一律改 frontmatter**（此前三方手抄漂移，S-Q1 根因）。
+> 人类可读展示，**修改成员级禁词一律改 frontmatter**（此前三方手抄漂移，S-Q1 根因）。
 > 机械验证项的实现归属 `contract_enforce.py` 的 `VERIFICATIONS` 表；本文件对每项标注实现状态。
 > 每个成员 frontmatter 末尾的 `must_verify` 项是**契约**，本文件是其**机器可执行规范**。
 > CI gate（`scripts/contract_enforce.py`）按 `member_id` 查本表 → 实测成员产出 → 违反即 fail。
+>
+> **口径修正（2026-12-03 · L-7）**：此前本声明写「**唯一**真源」，与实现不符——实现实际有
+> **四源**（frontmatter 主真源 + 用例级补充表：静态补充 + 断言级补充）。现口径改为：
+> **主真源 = 各成员 frontmatter `forbidden_phrases`**；另有**用例级补充表**用于覆盖真源盲区。
+> 四源位置与作用域见下方「禁词四源清单」；防「补充表被误当真源编辑」的**四源差集探针**见
+> 「四源差集探针」节（已挂入 `self_gate.py` 门禁清单）。
 
 **实现状态标注约定**：`[机械已实现]` = 脚本自动校验；`[暂缓·人工执行]` = grep 无法表达
 （语义级/交叉验证级），由主理人 VERIFY 阶段人工执行——**禁止**文档列出却无标注的"幽灵验证项"
@@ -139,7 +145,38 @@ python3 scripts/contract_enforce.py --member <id> --output <file> --llm-review
 
 ## 维护
 
-- **禁词唯一真源 = 各成员 frontmatter `forbidden_phrases`**（2026-11-07 单源化）：改禁词只改 frontmatter，本文件展示镜像与脚本解析自动跟随；`--self-test` 自测1会校验 9 成员表可解析非空
+- **禁词主真源 = 各成员 frontmatter `forbidden_phrases`**（2026-11-07 单源化 · **2026-12-03 L-7 口径修正**）：改**成员级**禁词只改 frontmatter，本文件展示镜像与脚本解析自动跟随；`--self-test` 自测1会校验 9 成员表可解析非空。**注意**：此前本行写「唯一真源」与实现不符——实现实际有**四源**（详见下方「禁词四源清单」）。现口径改为：**主真源 = 各成员 frontmatter `forbidden_phrases`**；另有**用例级补充表**（静态补充 + 断言级补充）用于覆盖真源盲区。补充表**不可删**（实测贡献了 frontmatter 全无的词，有实际判别价值），但**不可被误当作真源编辑**（见「四源差集探针」）
+
+### 禁词四源清单（L-7 · 2026-12-03 实测）
+
+| 源 | 位置（file:line） | 作用域 | 角色 |
+|---|---|---|---|
+| ① **主真源** | `agents/<member_id>.md` frontmatter `forbidden_phrases`（9 成员逐份；解析器 `scripts/contract_enforce.py:145` `_load_frontmatter_forbidden()`） | 该成员**全部产出** | **改成员级禁词只改这里** |
+| ② 静态补充 | `scripts/contract_enforce.py` `CLAIMS_BANNED`（8 词；消费点 `_check_claims_banned()`，仅扫权项「A 区」= 权利要求书+说明书+摘要） | writer 产出**权项 A 区** | 补真源盲区（frontmatter 只对成员级生效，权项区需独立口径） |
+| ③ 静态补充 | `scripts/harness.py` S5 模糊词表（3 词：`大约`/`左右`/`等等`；消费点 `checks_stage()` stage 5 的 `S5-vague-words`） | writer 产出**权项正文**（经 `_clean_for_forbidden_scan` 清洗） | 补真源盲区 |
+| ④ 断言级补充 | `tests/cases/workflow-a-01.expected.json` A5 / `workflow-b-01.expected.json` A5 / `workflow-c-01.expected.json` A7 的 `forbidden_regex` **静态** `patterns`（消费点 `scripts/run_regression.py` `check_forbidden_regex()`） | 各回归用例的**指定作用域**（claims / 全文） | 补真源盲区；`patterns_source: "frontmatter"` 的用例会**额外**并入真源词（静态表仍保留作作用域限定） |
+
+**最终口径（原文）**：
+> **主真源 = 各成员 frontmatter `forbidden_phrases`**；另有**用例级补充表**（静态补充 + 断言级补充）用于覆盖真源盲区。
+>
+> —— 改**成员级**禁词只改 frontmatter（源①）；源②③④ 是**作用域受限**的补充表，覆盖 frontmatter 无法表达的判据（如「权项 A 区」限定域、用例级断言）。补充表**有实际判别价值**（实测贡献 7 个 frontmatter 全无的词：之类的/最好/优选/若干/等等/快速/显著提高），**不可删**；但补充词**不得被当作真源**直接抄进 frontmatter——那会让该成员的判据宽度被悄悄放宽（frontmatter 生效于该成员全部产出，而补充词原本只在特定作用域生效）。
+
+### 四源差集探针（L-7 · 2026-12-03 `[机械已实现]`）
+
+**目的**：防止有人把补充表里的词**误当作真源**去编辑成员 frontmatter。
+
+**入口**：`python3 scripts/contract_enforce.py --forbidden-source-diff`（已挂入 `scripts/self_gate.py` 的 `GATES` 清单，门禁汇总项「禁词四源差集探针」）；亦由 `--self-test` **自测5** 覆盖（双向断言，见下）。
+
+**双向差集判定**：
+
+- **方向A（合法补充·登记不判红）**：补充词在**所有**成员 frontmatter 都没有 → 正常状态（实测 7 词）。它只登记、**不判红**——这正是补充表「覆盖真源盲区」的合法形态。
+- **方向B（误当真源编辑·判红）**：补充词已被并入**某个**成员 frontmatter，且**未显式登记** → **判红**（该成员的判据宽度被悄悄放宽）。实测注入「之类的」并入 `contradiction-analyst` → 方向B 命中 1 条、探针判红。
+- **方向C（纯真源词·登记不判红）**：frontmatter 有、补充表没有的词 → frontmatter 是主真源，**正常**，不判红（实测 11 条）。
+
+**解除方式（合法单源化的唯一路径）**：把该词登记进 `scripts/contract_enforce.py` 的 `MERGED_INTO_SOURCE`（写明并入的成员，如 `"高效": ["patent-attorney-writer"]`），探针即不再判红。登记表是**显式声明**（词 → 成员），不是词表副本 → 不与补充表漂移。
+**为什么不用「在补充表里加 `# 已并入真源` 标记行」**：① 源④ 是 **JSON**（`tests/cases/*.expected.json`），无法承载注释标记；② 源③ 位于 `scripts/harness.py`，而它是被测对象（治理约束要求不动），在其词表上加标记等于改动被测对象；③ 集中登记便于评审（谁把哪个词并进了谁，一眼可查），分散标记则需逐个补充表扫描才知全貌。
+
+**fail-closed**：真源解析失败、补充表抽取失败（`harness.py` S5 词表 / `tests/cases/*.expected.json` 读不到）→ 一律判红（不可判定 ≠ 放过）。
 - **三源一致性已兑现为真校验（CYCLE-1 · S-E06/S-E17 · 2026-11-08）**：此前 `DOCS` 变量定义却从不读取，「三源一致性」是幽灵验证项；现自测1 真读取本文件镜像段与 frontmatter 逐条比对，任一漂移即 FAIL
 - **DRIFT_PROBE 反向验证已兑现为真实探针（CYCLE-1 第2轮交叉验证 · 2026-11-09 · S-E21）**：此前本行仅**声称**「反向验证：注入 `DRIFT_PROBE` → exit 1」，但全仓 grep 仅命中本行本身，脚本内并无该探针——即该反向验证**从未被真实执行**（幽灵验证项·违反哲学④）。现 `contract_enforce.py` **自测4** 落地真实探针：① 基线一致（未注入 → 无漂移）② 注入 `DRIFT_PROBE_CANARY` → 三源比对必须检出漂移（期望 exit 1）③ 镜像同步后 → 无漂移（期望 exit 0，证明探针有判别力、非恒真）。实测：`python3 scripts/contract_enforce.py --self-test` → 自测4 三项全 ✅，exit 0
 - **禁止边界下沉契约 `[机械已实现]`（CYCLE-1 · S-E11 · 2026-11-09）**：`task_payload.schema.json` 增 `forbidden_boundary`（非 required，不破历史信封）；**自测1b** 校验 ① schema 含该字段 ② `docs/architecture.md` §二 角色矩阵覆盖 9 成员（C14 扩员）③ 禁止边界非空 ④ 角色归类（Analyzer/Executor/Reviewer）与矩阵一致。真源 = 角色矩阵「禁止边界」列

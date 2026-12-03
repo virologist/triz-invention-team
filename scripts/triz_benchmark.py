@@ -84,7 +84,7 @@ def evaluate_case(case_id, run_dir):
         capture_output=True, text=True, timeout=120)
     try:
         report = json.loads(r.stdout)
-    except Exception:
+    except Exception:  # noqa: BLE001 —— L-4 降级方向【降级为文本解析·显式】：结构化结果不可得时从文本报告解析（退路已在注释中说明）。
         # 退路：从文本报告解析
         out = r.stdout + r.stderr
         import re

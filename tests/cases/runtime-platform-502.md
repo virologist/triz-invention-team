@@ -15,7 +15,7 @@
 - [x] CHECK-RT-001: 路由日志含 R-20261110-004（紧凑模式降级决策已落盘）
 - [x] CHECK-RT-002: 路由日志含「平台502」与「紧凑模式」事实，非事后追述
 - [x] CHECK-RT-003: 工作地图 docs/WORK_MAP.md 存在
-- [x] CHECK-RT-004: 统一入口 harness.py 存在
+- [x] CHECK-RT-004: 统一入口 harness.py 具备 verify 与 self-test 双入口（非仅文件存在）
 - [ ] UNVERIFIED: 该次运行的产出文件与 state.json 已落盘可复验（本机未检索到
       T-20261110-*__*.md / state.json，可能落在其他会话目录；不据此宣称通过）
 

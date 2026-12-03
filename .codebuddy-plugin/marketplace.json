@@ -10,7 +10,7 @@
       "name": "triz-invention-team",
       "description": "Cross-domain TRIZ invention team: contradiction analysis, patent search, examination simulation and patent drafting for CN invention patents v2.17: structured work map + unified harness entry (map/verify/feedback), machine-verifiable stage acceptance with AUTO_PASS/AI_PASS/HUMAN_PASS/UNVERIFIED status, closed-loop feedback, version-consistency release gate, versioned host-defect repair blocks (zsh PIPESTATUS push-failure false-green fixed with regression detection), and fail-closed preflight hardening (quoted skills forms and missing member MD now BLOCK; federal assembler exits 3 on unknown skills).",
       "source": "./",
-      "version": "2.19.0",
+      "version": "2.20.0",
       "author": {
         "name": "TZUVet",
         "email": "54756814+virologist@users.noreply.github.com",

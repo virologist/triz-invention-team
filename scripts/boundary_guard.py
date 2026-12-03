@@ -218,7 +218,7 @@ def scan_output(md_path, agent_id=None):
     try:
         with open(md_path, encoding="utf-8", errors="ignore") as f:
             text = f.read()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级为 unreadable·显式】：成员产出读不出时 role=None + verdict=unreadable，由上层按不可判定处理。
         return {"agent_id": agent_id, "role": None, "verdict": "unreadable",
                 "violations": [], "reason": str(e)}
 

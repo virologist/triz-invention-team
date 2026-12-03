@@ -68,7 +68,7 @@ def load_ledgers(run_dir=None):
                 continue
             try:
                 row = json.loads(line)
-            except Exception:
+            except Exception:  # noqa: BLE001 —— L-4 降级方向【跳过单条·偏松但可接受】：单条成本记录解析失败只跳过，统计基于其余有效样本并报出样本数。
                 continue
             key = (row.get("task_id", "?"), row.get("member", "?"))
             prev = latest.get(key)

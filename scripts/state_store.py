@@ -123,8 +123,16 @@ PHASE_NEXT = {
     2.5: "Phase 2.5: 汇聚校准（R1结果×Phase1-2方向比对，主理人亲执）",  # S-E19
     3: "Phase 4: 对抗式三性确认（examiner → second-opinion 串行）",
     4: "Phase 5: 专利文件撰写（disclosure → attorney 串行）",
-    5: "最终交付：主理人汇编打包",
+    5: "Phase 5.5: 交付前治理收口（evidence-curator → quality-diagnostician → knowledge-steward 串行）",
+    5.5: "最终交付：主理人汇编打包",
 }
+
+# 终止阶段集合（L-8）：到达这些阶段即无后续派单，下一动作 = 汇编交付。
+# 此前硬编码 `if phase < 5` 判定终止——Phase 5.5 引入后会被误当终止阶段
+# （resume 打出「下一动作：?」，因为 PHASE_NEXT 里没有 5.5 这个键）。
+# 改为查表 + 集合判定：新增阶段只需登记 PHASE_NEXT，无需改判定逻辑。
+TERMINAL_PHASES = frozenset({5.5})
+
 
 
 def state_path(run_dir):
@@ -138,7 +146,7 @@ def load_state(run_dir):
     try:
         with open(p, encoding="utf-8") as f:
             return json.load(f), None
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 —— L-4 降级方向【fail-closed·返回错误】：状态文件损坏返回 (None, 错误串)，调用方据此判红；不返回空 dict 冒充成功。
         return None, f"状态文件损坏：{e}"
 
 
@@ -243,10 +251,13 @@ def cmd_resume(args):
     print(f"   运行目录：{os.path.abspath(args.run_dir)}")
     print(f"   最后更新：{state.get('updated_at')}")
     print(f"   当前阶段：Phase {phase}")
-    if phase < 5:
-        print(f"   下一动作：{PHASE_NEXT.get(phase, '?')}")
-    else:
+    # L-8：终止判定改为查表（TERMINAL_PHASES）+ 阶段登记表，不硬编码数值阈值。
+    # 此前 `if phase < 5` 会让 Phase 5.5 落进 else 分支打出「汇编交付包」，
+    # 而 PHASE_NEXT 又没有 5.5 键 → 另一条路径打出「下一动作：?」。
+    if phase in TERMINAL_PHASES:
         print("   下一动作：汇编交付包")
+    else:
+        print(f"   下一动作：{PHASE_NEXT.get(phase, '?（阶段未登记，请补 state_store.PHASE_NEXT）')}")
     print(f"   查新进度：{state.get('search_rounds', 0)}/3 轮")
     print(f"   未关门禁：{open_gates or '无'}")
     # CYCLE-1 · S-E01/S-E02：门禁按 G1-G5 契约逐项显示标准键真值（含 G2 三性通过）

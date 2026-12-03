@@ -382,6 +382,21 @@ def check_required_regex(exp, task_text, run_dir, files, a):
     # any_member 模式（2026-11-08 C01 A6 清偿）：成员多轮产出（如 scout A01 首轮 + A03 复检）
     # 同目录并存时，member_files 只保留最后一个文件——首轮专有段落（客体预审/法25）会被复检
     # 报告覆盖而误判缺失。any_member=true 时扫该成员全部落盘产出，任一命中即过。
+    #
+    # all_members 模式（C26 · L-8）：target_member=full-team 这类**非真实成员**的
+    # 全团队用例。any_member 会按 `T-*__full-team.md` 去 glob，必然落空——
+    # 因为文件名的成员段是真实成员 ID，不存在 `full-team` 这个成员。
+    # all_members=true 时扫 run_dir 内**全部**落盘产出，任一命中即过，
+    # 语义是「这条断言的锚点在团队某个成员的产出里出现过」。
+    if a.get("all_members"):
+        pats = a["patterns"]
+        cand = sorted(glob.glob(os.path.join(run_dir, "T-*__*.md")))
+        if not cand:
+            return False, "all_members 模式：run_dir 内无任何成员落盘产出"
+        missing = [pat for pat in pats
+                   if not any(re.search(pat, read(p)) for p in cand)]
+        return (not missing), ("全部命中（all_members 扫 %d 份产出）" % len(cand)
+                               if not missing else f"缺: {missing}（扫 {len(cand)} 份产出）")
     if a.get("any_member"):
         pats = a["patterns"]
         # 直接从 run_dir glob 该成员全部落盘产出（files dict 会被同名成员多轮文件覆盖，不可靠）
@@ -410,8 +425,89 @@ def check_min_chars(exp, task_text, run_dir, files, a):
 
 
 def check_all_members_landed(exp, task_text, run_dir, files, a):
+    # L-8：成员数从 expect 动态取——此前硬编码 "6 成员"，expect 改成 9 人后
+    # 输出仍显示「6 成员全部落盘」（显示层与判据层脱节，读报告会被误导）。
+    want = len(a["expect"])
     missing = [m for m in a["expect"] if m not in files]
-    return (not missing), ("6 成员全部落盘" if not missing else f"缺落盘: {missing}")
+    return (not missing), (f"{want} 成员全部落盘" if not missing
+                           else f"缺落盘: {missing}")
+
+
+# _VERIFY.md 中 §G<n> 段落的**关闭状态**标记（第二来源取证用）。
+#
+# C26 · L-3 第二版（2026-12-03 主理人订正）：第一版把判据写成
+# `re.search(r"G3|C1-C8|…", txt)` —— 它检测的是「**是否提及**该门禁编号」，
+# 与「门禁是否关闭」无关。段1 取证：一份逐条写明「G1 ❌ 未完成 / G2 ❌ 驳回 /
+# G3 ❌ 全部未确认 / G4 ❌ 未执行 / G5 ❌ 超契约」的汇编，第一版判据**全数判为
+# 「已印证」→ A3 PASS**。真实归档 a01 的 `_VERIFY.md:9` 写着
+# 「## G3 C1–C8 清单随产出交付 — ✅（语义调整登记）…**未经真人逐项确认**」，
+# 第一版据此给出「交叉印证一致」，而该文本自身已声明条件未满足。
+#
+# 订正后的判据只认**结构化状态标记**：段落标题以 `## G<n>` 开头，
+# 状态取标题行末尾的状态符号，✅/⚠ = 关闭，❌/⛔ = 未关闭，无符号 = 不可判定。
+# 不认「正文里出现过 ✅」——因为正文常写「上一轮 ❌ 本轮已修复」这类对比句。
+_GATE_STATE_CLOSED = ("✅", "⚠")      # ⚠ = 有条件关闭（附条件放行），仍算关闭
+_GATE_STATE_OPEN = ("❌", "⛔", "✗", "×")
+
+
+def _verify_state_gate_semantics(run_dir, expect):
+    """从 _VERIFY.md 汇编文本的结构化段落标题中取证**门禁关闭状态**（第二来源）。
+
+    C26 · L-3：破 A3 自证循环。
+    A3 此前只读 `state.gates` 的布尔值——而那些值**是主理人自己写的**。
+    判据全文不出现任何独立来源 → 它检验的是「主理人写了 true」，
+    不是「门禁真的关了」。这是 **自证循环（tautology）而非检验**。
+
+    破法：引入**第二来源交叉校验**——`_VERIFY.md` 是主理人汇编的**文本产出**，
+    与 `state.gates` 是两份独立载体，两者不一致 → 至少一份不可信 → 判红。
+
+    **能力边界（必须如实标注，不得冒充已验证）**：
+      两个载体都由主理人写，「独立」只到「独立载体」这一层，**不独立到人**。
+      本判据能抓的是**前后矛盾**（state 说关了、汇编标题写 ❌），
+      抓不到「两份都撒谎且口径一致」。这是已知残余风险，不因本判据而消失。
+
+    返回 ({gate: True|False|None}, 说明)。
+      True  = 标题标记为关闭（✅/⚠）
+      False = 标题标记为未关闭（❌/⛔/✗/×）
+      None  = 无该 G 段落 / 标题无状态符号 → 不可判定
+    """
+    vf = os.path.join(run_dir, "_VERIFY.md")
+    txt = read(vf)
+    if not txt:
+        return None, "_VERIFY.md 不存在（无第二来源可交叉校验）"
+
+    # 逐行找 `## G<n>` 段落标题，取标题行内**最后一个**状态符号作为该门禁状态
+    # （标题形如「## G3 C1–C8 清单随产出交付 — ✅（语义调整登记）」，✅ 在破折号后）
+    marker_re = re.compile(r"^#{2,4}\s*(G\d+)\b(.*)$")
+    state = {}
+    for line in txt.split("\n"):
+        m = marker_re.match(line.strip())
+        if not m:
+            continue
+        gate, rest = m.group(1), m.group(2)
+        closed_hit = [s for s in _GATE_STATE_CLOSED if s in rest]
+        open_hit = [s for s in _GATE_STATE_OPEN if s in rest]
+        if closed_hit and not open_hit:
+            state[gate] = True
+        elif open_hit and not closed_hit:
+            state[gate] = False
+        elif closed_hit and open_hit:
+            # 标题里同时出现两种符号 → 语义自相矛盾，不可判定（不当成通过）
+            state[gate] = None
+        else:
+            state[gate] = None
+
+    if not state:
+        return None, "_VERIFY.md 无 `## G<n>` 结构化段落（无法取证状态）"
+
+    out = {}
+    for g in expect:
+        out[g] = state.get(g)          # 缺失 → None（不可判定）
+    undecidable = [g for g, v in out.items() if v is None]
+    if undecidable:
+        return None, ("_VERIFY.md 中 %s 无结构化状态标记（不可判定，不计为印证）"
+                      % undecidable)
+    return out, "从 _VERIFY.md 段落标题取到 %d 项门禁状态" % len(out)
 
 
 def check_gates(exp, task_text, run_dir, files, a):
@@ -421,6 +517,9 @@ def check_gates(exp, task_text, run_dir, files, a):
       1. state.json 的 gates 键（Batch2 起标准路径）
       2. _VERIFY.md 文本——旧版只查字面 "G1"，但 A01 实际用语义表述（"红→黄放行"等），
          已知假阴性；现改为：字面 Gn 或 state gates 键名 或 语义关键词（三轮查新/裁决/条件/缺口/摘要字符）任一命中
+
+    C26 · L-3 破自证循环：走 state.json 路径时**必须**与 _VERIFY.md 交叉校验。
+    两份载体都指向「门禁已关」才算通过；只要有一份不认，就判红并把分歧写明。
     """
     # 1) state.json 路径（权威）
     # CYCLE-1 · S-E01：改为按 GATE_ALIASES 精确读取，取消「按 dict 插入序取前 N 值」的
@@ -435,11 +534,30 @@ def check_gates(exp, task_text, run_dir, files, a):
             if gkeys:
                 missing = [g for g in a["expect"]
                            if not gkeys.get(SS.GATE_ALIASES.get(g, g))]
-                return (not missing), ("state.json 门禁全关（别名精确读取）" if not missing
-                                       else f"state 未关: {missing}")
+                # L-3 交叉校验：state 说了「关了」，独立来源也得认
+                v_ok, v_info = _verify_state_gate_semantics(run_dir, a["expect"])
+                if not missing:
+                    if v_ok is None:
+                        # 无第二来源 → 无法交叉校验。这是**能力缺口**不是通过：
+                        # fail-closed 会把真实归档判红（部分归档本无 _VERIFY.md），
+                        # 故登记为 INFO 而非 FAIL，但绝不谎称「已交叉校验」。
+                        return True, ("state.json 门禁全关（别名精确读取）"
+                                      "｜⚠ 无第二来源可交叉校验：%s" % v_info)
+                    # 交叉校验：state 说「关了」，汇编标题也得说「关」。
+                    # 只要有一个 G 的标题标记为未关闭（False）即判红。
+                    disagree = [g for g, ok in v_ok.items() if ok is False]
+                    if disagree:
+                        return False, (f"state.json 称门禁已关，但 _VERIFY.md 标题标记为未关闭 "
+                                       f"{disagree}（两份载体分歧 → 至少一份不可信，判红；"
+                                       "若汇编如实记录了未关闭，应改 state 而非改汇编）")
+                    return True, "state.json 门禁全关 + _VERIFY.md 标题标记一致"
+                return False, f"state 未关: {missing}"
         except Exception as e:  # noqa
             return False, f"state.json 门禁读取失败: {e}"
-    # 2) _VERIFY.md 文本路径
+    # 2) _VERIFY.md 文本路径（无 state.json 时的回退）
+    #    C26 · L-3 订正：回退路径**只做登记核验**（该断言 type 的契约本义），
+    #    不再用「是否提及门禁编号」冒充「门禁已关闭」——后者是假绿来源。
+    #    真实关闭状态只能由 state.gates 提供；无 state 时如实说明这是登记核验。
     vf = os.path.join(run_dir, "_VERIFY.md")
     txt = read(vf)
     if not txt:
@@ -456,7 +574,9 @@ def check_gates(exp, task_text, run_dir, files, a):
         pat = semantic.get(g, re.escape(g))
         if not re.search(pat, txt):
             missing.append(g)
-    return (not missing), ("G1-G5 全登记（语义匹配）" if not missing else f"缺: {missing}")
+    if missing:
+        return False, f"缺登记: {missing}"
+    return True, ("G1-G5 全登记（语义匹配）｜⚠ 仅登记核验，无 state.json 故未校验关闭状态")
 
 
 # 摘要段的 metadata 块（不应计入摘要正文字数）：机械验证 / 四句式核对 / 结论 / 自查等
@@ -673,7 +793,7 @@ def load_task_id_pattern():
     schema 改了不跟随 → 契约漂移静默发生（当前恰好相同，纯属巧合）。
 
     v2.19.0（D12）：此前实现与本 docstring **自相矛盾** —— docstring 承诺「读不到
-    schema → 直接抛错（fail loud，不静默降级）」，代码却 `except Exception: fp =
+    except Exception:  # noqa: BLE001 —— L-4 降级方向【注释文本·非代码】：本行是 D12 修复说明的**注释文字**中的示例，不是可执行捕获。
     <手抄硬编码 path>` 后继续用猜测值跑（注释还自称 fail loud）。
     两种行为都不对：抛错则无法在缺模块的独立部署形态下运行；静默猜测则违背承诺。
     修法：**删除手抄 path 这一第二真源**，直接按包内相对路径读 schema；

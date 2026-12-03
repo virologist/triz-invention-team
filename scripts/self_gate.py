@@ -45,8 +45,13 @@ PKG = os.path.dirname(HERE)
 GATES = [
     ("建队前检查", "preflight_check.py", ["--self-test"],
      "preflight 15 项判据自测（frontmatter 技能真源 + C3 条件项）"),
+    ("preflight 判据能红", "preflight_selftest.py", ["--self-test"],
+     "第 12/13/14/15 项判据的变异检测（4 正向判绿 + 5 变异判红·tempdir 内完成）"),
     ("契约三源漂移探针", "contract_enforce.py", ["--self-test"],
      "禁词真源/DRIFT_PROBE 反向验证"),
+    ("禁词四源差集探针", "contract_enforce.py", ["--forbidden-source-diff"],
+     "frontmatter 主真源 ↔ 用例级补充表（静态+断言级）双向差集："
+     "方向B（补充词被误并入真源）判红，防判据宽度被悄悄放宽"),
     ("信封 schema 自测", "agent_ci_gate.py", ["--self-test"],
      "上行信封 schema 内置正负样本"),
     ("X/E 威胁判定真源", "threat_grade.py", ["--self-test"],
@@ -133,6 +138,15 @@ def main_gates(as_json=False):
                         "script": "boundary_guard.py", "argv": ["--run-dir", full],
                         "rc": rc, "tail": tail, "desc": "真实产出 fail-closed 复核"})
 
+    # 门禁清单双向差集（S-E69 · D16：此前只挂在 self_test()，发布路径不生效）
+    # 这是本汇总里唯一的**内联判据**（不 spawn 子进程）——它检验的是清单自身，
+    # 与 GATES 各条目的判别力是两个不同层面，故单列。
+    _ok, _lines, _ = check_gate_manifest()
+    results.append({"name": "门禁清单双向差集", "script": "(self_gate 内联)",
+                    "argv": [], "rc": 0 if _ok else 1,
+                    "tail": _lines[-2:] if _lines else ["(无输出)"],
+                    "desc": "S-E69 防漏挂：有自测入口的脚本必须全部挂进 GATES"})
+
     n_fail = sum(1 for r in results if r["rc"] != 0)
     if as_json:
         print(json.dumps({"total": len(results), "failed": n_fail,
@@ -152,8 +166,27 @@ def main_gates(as_json=False):
     return 1 if n_fail else 0
 
 
+# ── 自测入口形态：唯一真源（D16）─────────────────────────────────────
+# `discover_selftest_scripts()`（发现侧）与 `_listed_selftest_scripts()`
+# （清单侧）必须共用本常量，**不得各写一份**。
+#
+# D16 根因（实测取证）：D9 只把发现侧改为双形态，清单侧仍写死 `--self-test`：
+#   listed_selftest = {s for _, s, argv, _ in GATES if argv[0] == "--self-test"}
+# → `evolution_log.py` / `state_store.py`（子命令 `self-test` 形态）恒被判「漏挂」
+# → `self_gate.py --self-test` 自 v2.19.0 起**恒红**，而发布门禁只调无参形态
+#   （走 main_gates）→ 该红从未被任何发布路径捕获（S-E69 防护空转）。
+# 修法：形态集合单点定义 + 两侧共用；并把差集判据提为独立函数，
+#   让 main_gates()（发布路径）与 self_test() 共用同一执行点。
+SELFTEST_ARGV_FORMS = ("--self-test", "self-test")
+
+
+def _is_selftest_argv(argv):
+    """argv 是否声明了自测入口（形态判据唯一实现）。"""
+    return bool(argv) and argv[0] in SELFTEST_ARGV_FORMS
+
+
 def discover_selftest_scripts():
-    """机械发现**所有**接受自测入口的脚本（用于双向差集）。
+    """机械发现**所有**接受自测入口的脚本（用于双向差集·发现侧）。
 
     S-E69（第5轮 C4 再诊断实测）：原 --self-test 只校验「清单里的脚本存在」
     （单向），实测注入一个带 --self-test 的新脚本 `__canary_gate.py` 后，
@@ -162,11 +195,9 @@ def discover_selftest_scripts():
     注：以 `--help` 输出是否含自测入口作为判据（不 import、不执行主流程）。
 
     v2.19.0（D9）：判据此前只看 `--self-test`（双横线），**漏掉子命令形态**
-    `self-test`（单横线）——`state_store.py:372` 用的是子命令形态，因此既不在
-    discovered 集合、也不在清单收录集合里，**双向差集恒为空 → 漏挂不可见**
-    （实测确认：全仓发现 14 个 / 清单收录 14 个 / 差集为空，但 state_store
-    的状态机改坏不报）。`evolution_log.py` 同样用子命令，只是被显式挂了清单。
-    修法：判据同时接受 `--self-test` 与 `self-test` 两种形态。
+    `self-test`（单横线）——`state_store.py` 用的是子命令形态，因此既不在
+    discovered 集合、也不在清单收录集合里，**双向差集恒为空 → 漏挂不可见**。
+    修法：判据同时接受两种形态（D16 起由 SELFTEST_ARGV_FORMS 单点定义）。
     """
     import glob
     found = set()
@@ -177,10 +208,49 @@ def discover_selftest_scripts():
         p = subprocess.run([sys.executable, path, "--help"],
                            capture_output=True, text=True)
         text = p.stdout + p.stderr
-        # 双形态判据：`--self-test`（选项）与 `self-test`（子命令）
-        if "--self-test" in text or "self-test" in text:
+        # 双形态判据来自唯一真源 SELFTEST_ARGV_FORMS（不在此硬编码字面）
+        if any(f in text for f in SELFTEST_ARGV_FORMS):
             found.add(name)
     return found
+
+
+def _listed_selftest_scripts():
+    """清单侧收录集合（与发现侧共用 SELFTEST_ARGV_FORMS 唯一真源）。"""
+    return {s for _, s, argv, _ in GATES if _is_selftest_argv(argv)}
+
+
+# verify_triz_data 用 --strict 而非自测入口，属**显式例外**：
+# 在清单里但不在发现侧集合里是预期行为，不算差集。
+EXPLICIT_NON_SELFTEST = {"verify_triz_data.py"}
+
+
+def check_gate_manifest():
+    """门禁清单双向差集判据（S-E69 防漏挂 · 唯一执行点）。
+
+    D16 修复要点：本函数被 **main_gates()（发布路径）** 与 **self_test()** 共同调用。
+    此前该判据只内联在 self_test() 里，而 release-sync / install_gate_hooks 生成的
+    marker 块都调无参 `self_gate.py`（走 main_gates）→ **防护从未在发布路径上生效**。
+    任何人新增带自测入口的脚本而不挂清单，发布门禁会一声不响地放行。
+
+    返回 (ok:bool, lines:list[str], fails:list[str])。
+    """
+    lines, fails = [], []
+    discovered = discover_selftest_scripts()
+    listed = _listed_selftest_scripts()
+    missing = discovered - listed                                  # 有自测但没挂门禁
+    stale = listed - discovered - EXPLICIT_NON_SELFTEST             # 挂了但已无自测
+    lines.append("%s 全仓发现 %d 个自测脚本 / 清单收录 %d 个"
+                 % ("✅" if not missing and not stale else "❌",
+                    len(discovered), len(listed)))
+    if missing:
+        lines.append("❌ 漏挂（有自测但不在门禁清单）：%s" % sorted(missing))
+        fails.append("漏挂:%s" % sorted(missing))
+    if stale:
+        lines.append("❌ 陈旧（清单收录但已无自测）：%s" % sorted(stale))
+        fails.append("陈旧:%s" % sorted(stale))
+    if not missing and not stale:
+        lines.append("✅ 双向差集为空")
+    return (not fails), lines, fails
 
 
 def self_test():
@@ -212,26 +282,12 @@ def self_test():
             print("  ✅ %-30s %s %s" % (name, script, " ".join(argv)))
 
     # 1b) 双向差集：清单 ↔ 全仓真实自测脚本，差集必须为空（S-E69）
+    #     D16：判据提为 check_gate_manifest()，与 main_gates() 共用同一执行点
     print("\n  ── 清单双向差集（S-E69 防漏挂）──")
-    discovered = discover_selftest_scripts()
-    # verify_triz_data 用 --strict 而非 --self-test，属**显式例外**，
-    # 在清单里但不在 discovered 里是预期行为，不算差集。
-    EXPLICIT_NON_SELFTEST = {"verify_triz_data.py"}
-    listed_selftest = {s for _, s, argv, _ in GATES
-                       if argv and argv[0] == "--self-test"}
-    missing = discovered - listed_selftest          # 有自测但没挂进门禁用
-    stale = listed_selftest - discovered - EXPLICIT_NON_SELFTEST  # 挂了但已无自测
-    print("  %s 全仓发现 %d 个 --self-test 脚本 / 清单收录 %d 个"
-          % ("✅" if not missing and not stale else "❌",
-             len(discovered), len(listed_selftest)))
-    if missing:
-        print("  ❌ 漏挂（有自测但不在门禁清单）：%s" % sorted(missing))
-        fails.append("漏挂:%s" % sorted(missing))
-    if stale:
-        print("  ❌ 陈旧（清单收录但已无自测）：%s" % sorted(stale))
-        fails.append("陈旧:%s" % sorted(stale))
-    if not missing and not stale:
-        print("  ✅ 双向差集为空")
+    _ok, _lines, _fails = check_gate_manifest()
+    for ln in _lines:
+        print("  " + ln)
+    fails.extend(_fails)
 
     # 2) 基线目录必须存在（否则越界复核会恒为空集 → 形态 B）
     print("\n  ── 基线扫描目标非空 ──")
