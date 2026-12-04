@@ -2,6 +2,24 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] · 归档区清理（管家节点确认 · 2026-12-04）
+
+### Removed（已删除）
+- **删除 `tests/baselines/_archive/` 归档区**（37 个入库文件 + 1 个未跟踪 `.pyc`，约 732K）。
+  含 `perf-probe/`（L-5 已判「不做」的一次性 profiling 产物）、
+  `regression-20261130/`（C22 真实运行归档 a01/b01/c01）、
+  `regression-rerun-20261201/`（C25 诊断原始归档 a01）、`spawn-prompts-20261015.tar.gz`。
+  管家节点裁决「直接删除、不归档、节省磁盘」；三批历史产物已由 v2.21.0 之前的
+  真实运行留下 git 历史，删除可经 `git show <commit>:<path>` 溯源，不改写历史。
+- **删除后同步**：`tests/baselines/README.md` 目录表移除三行归档条目并标注清理；
+  `tests/README.md` 夹具约定移除 `_archive` 举例；
+  `agent_ci_gate.py` 豁免注释移除 `_archive` 举例；
+  `test_regression_judges.py` 的 L3 交叉校验求值器移除对 gitignored
+  `outputs/regression-rerun-20261201` 的两条死回退（首选夹具 `_l3-crosscheck-a01` 是唯一来源）。
+  所有历史 CHANGELOG 条目与 `_l3-crosscheck-a01` 夹具正文中的旧 `outputs/*` 路径原样保留。
+- **保留**：`_pre-fix-b01` / `_plan-d01-pos` / `_plan-d01-neg` / `_l3-crosscheck-a01`
+  四个能红三段式验证夹具（被 1–7 处代码硬引用，删除会破坏回归门禁）。
+
 ## [2.21.0] - 2026-12-04 · C27 系统性审计与修复（基于 v2.20.0）
 
 > 三份独立审计（功能 / 技术债 / 设计）+ 主理人逐项复核。

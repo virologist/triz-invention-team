@@ -108,8 +108,9 @@ python3 tests/test_regression_judges.py --stage all --ref /tmp/triz-v2170
 | ① 信封门禁 | `scripts/agent_ci_gate.py:511` `p.startswith("_")` | 夹具被当成真实产出审 → 判「缺上行信封」 |
 | ④ 契约门禁 | `~/.workbuddy/git-hooks/pre-commit` 的 `case` 分支 | 夹具被 `contract_enforce` 审 → 判红，且触发 D18-① 崩溃 |
 
-现有夹具：`_plan-d01-pos`（L8 正样本 9 成员）、`_plan-d01-neg`（抽掉 knowledge-steward）。
-历史归档区同约定：`_archive`（spawn 提示词包）、`_pre-fix-b01`（故意违规的预修复归档）。
+现有夹具：`_plan-d01-pos`（L8 正样本 9 成员）、`_plan-d01-neg`（抽掉 knowledge-steward）、
+`_l3-crosscheck-a01`（L3 交叉校验样本）、`_pre-fix-b01`（故意违规的预修复归档）。
+（原 `_archive` 归档区已于 2026-12-04 管家节点裁决整区删除，见 CHANGELOG `[Unreleased]`。）
 
 > **D18 教训**：① 早就有下划线豁免、④ 没有——同一仓库里两条门禁对「什么是产出」
 > 的判据不同源，会在新增夹具时以「门禁崩了」的形式爆出来，而报错信息指向 shell 内部

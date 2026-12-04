@@ -516,7 +516,7 @@ def main():
         md_candidates = []
         # 排除已知**故意违规**的历史归档（负例基线，非合规产出）：
         #   _pre-fix-b01/ —— task_id 违约束格式的预修复归档（见该目录 NOTE.md）
-        #   _archive/    —— spawn 提示词压缩包（非成员产出）
+        # 注：原 _archive/ 归档区已于 2026-12-04 整区删除（见 CHANGELOG [Unreleased]）
         for md in sorted(results_dir.rglob("T-*__*.md")):
             rel_parts = md.relative_to(results_dir).parts
             if any(p.startswith("_") for p in rel_parts[:-1]):

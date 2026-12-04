@@ -677,15 +677,14 @@ def l3_gate_crosscheck_verdict(ref):
 
     两个样本合起来才证明判据**真在比对状态**，而不是恒红或恒绿。
     """
-    # C27 · 样本入库：`outputs/` 被 .gitignore 排除，干净克隆/CI 上两处候选都不存在
-    # → 本求值器恒返 ERROR，三段式验证台误报不符。改为优先读入库夹具
-    # `tests/baselines/_l3-crosscheck-a01/`（下划线前缀 = 回归夹具区，门禁豁免），
-    # 原 outputs 路径降为兼容回退（老工作区仍可用）。
+    # C27 · 样本入库：`outputs/` 被 .gitignore 排除，干净克隆/CI 上候选不存在
+    # → 本求值器恒返 ERROR，三段式验证台误报不符。改读入库夹具
+    # `tests/baselines/_l3-crosscheck-a01/`（下划线前缀 = 回归夹具区，门禁豁免）。
+    # 2026-12-04 归档区清理：删除原 gitignored outputs 回退路径（_archive 已整区删除，
+    # outputs 下不再有该目录），入库夹具是唯一来源，干净克隆/CI 一致。
     candidates = [
         os.path.join(PKG, "tests", "baselines", "_l3-crosscheck-a01"),
         os.path.join(ref, "tests", "baselines", "_l3-crosscheck-a01"),
-        os.path.join(PKG, "outputs", "regression-rerun-20261201", "a01"),
-        os.path.join(ref, "outputs", "regression-rerun-20261201", "a01"),
     ]
     src = next((c for c in candidates
                 if os.path.isdir(c) and os.path.isfile(os.path.join(c, "_VERIFY.md"))), None)
@@ -824,7 +823,7 @@ def l8_phase55_verdict(ref, variant="pos"):
     A6 报缺治理语义锚点。
 
     样本落盘在 tests/baselines/_plan-d01-{pos,neg}（不依赖 /tmp，可随时复跑）。
-    下划线前缀 = 回归夹具区，与 _archive/_pre-fix-b01 同一约定：
+    下划线前缀 = 回归夹具区，与 _pre-fix-b01/_plan-d01-* 同一约定：
     pre-commit 的 ① 信封门禁（agent_ci_gate.py:511）与 ④ 契约门禁（D18-②）
     都据此跳过——夹具不是成员真实产出，不该被当作产出审。
     ref 无该用例时（v2.18.0 尚未引入）返回 "NOCASE"——这是**预期差异**，
