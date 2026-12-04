@@ -2,7 +2,18 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] · 归档区清理（管家节点确认 · 2026-12-04）
+## [2.21.1] - 2026-12-04 · 归档区清理 + C28 残余修复（基于 v2.21.0）
+
+> Patch 发布：本轮判定逻辑未变（verify_host 的 ok 不变），仅诊断信息修复 + 归档清理。
+
+### Fixed（已修复 · 配能红三段式）
+- **verify_host 诊断信息缺失**（`install_gate_hooks.py:391`）：`verify_host()` 的 `ok`
+  汇总了 hostfix 失败，但返回的 `results` 只含门禁块状态 → self_gate 打印时门禁块全 ✅
+  却报「宿主未接入」，无法定位是哪一项漂移。现把 hostfix 项（键前缀 `hostfix:`，
+  跳过 `not_needed`）并入 `results`，判据 `ok` 逻辑不变。连带修 verbose 分支：
+  原 flag 映射缺 `regressed`（宿主代码回滚时 KeyError）且会与并入项重复打印 →
+  合并为单一 flag_map 打印一遍。取证：真违规场景下新旧版均判红，新版能看到
+  `hostfix:release-sync=regressed`、旧版看不到；健康宿主 results 键由 2→3，`ok` 不变。
 
 ### Removed（已删除）
 - **删除 `tests/baselines/_archive/` 归档区**（37 个入库文件 + 1 个未跟踪 `.pyc`，约 732K）。

@@ -394,23 +394,33 @@ def verify_host(host_root, verbose=False):
     返回 (ok: bool, results: dict)。
     legacy 视作**已接入**（功能等价），drifted / missing 判失败。
     宿主缺陷修复块（S-E76）缺失同样判失败——否则推送失败检测仍是假绿。
+
+    C28 修复（诊断信息缺失）：results 现并入 hostfix 项（键前缀 `hostfix:`，
+    跳过 not_needed）。此前 results 只含门禁块状态，而 ok 汇总了 hostfix 失败
+    → self_gate 打印时门禁块全 ✅ 却报「宿主未接入」，无法定位是 hostfix 漂移。
+    并入后消费方（self_gate / --verify 的 probe）能从同一份 results 看到全部失败项。
+    ok 判定逻辑不变（仍由 bad 决定）。
     """
     paths = host_paths(host_root)
     results = {k: check_one(k, p) for k, p in paths.items()}
     hostfix = {k: check_hostfix_one(k, p) for k, p in paths.items()}
+    # C28：并入 hostfix 状态供诊断（不改变 ok 判定），not_needed 是无缺陷项，略去免噪音
+    for k, v in hostfix.items():
+        if v["status"] != "not_needed":
+            results["hostfix:" + k] = v
     bad = {k: v for k, v in results.items()
            if v["status"] in ("missing", "missing_host_file", "drifted")}
     bad.update({("hostfix:" + k): v for k, v in hostfix.items()
                 if v["status"] in ("missing", "drifted", "regressed")})
     if verbose:
+        # C28：hostfix 项已并入 results，统一在此打印一遍（此前分两段打印会重复）。
+        # flag 映射合并两类状态，缺 regressed 会在宿主代码回滚时 KeyError（真实缺陷）。
+        flag_map = {"installed": "✅", "legacy": "✅", "not_needed": "➖",
+                    "drifted": "❌", "missing": "❌", "missing_host_file": "❌",
+                    "regressed": "❌"}
         for k, v in sorted(results.items()):
-            flag = {"installed": "✅", "legacy": "✅", "drifted": "❌",
-                    "missing": "❌", "missing_host_file": "❌"}[v["status"]]
-            print("  %s %-14s %-12s %s" % (flag, k, v["status"], v["detail"]))
-        for k, v in sorted(hostfix.items()):
-            flag = {"installed": "✅", "not_needed": "➖", "drifted": "❌",
-                    "missing": "❌", "regressed": "❌"}[v["status"]]
-            print("  %s %-14s %-12s %s" % (flag, "hostfix:" + k, v["status"], v["detail"]))
+            print("  %s %-22s %-12s %s"
+                  % (flag_map.get(v["status"], "❓"), k, v["status"], v["detail"]))
     return (not bad), results
 
 
