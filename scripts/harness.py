@@ -53,6 +53,7 @@ ROUTING_LOG = os.path.join(PKG, "docs", "routing-log.md")
 # 复用既有唯一真源，不重复实现判据
 sys.path.insert(0, HERE)
 
+# C27 · D1：历史遗留枚举（无调用方，实际状态散在各处字面量）。保留作文档，勿据此改判据。
 STATUS = ("AUTO_PASS", "AI_PASS", "HUMAN_PASS", "UNVERIFIED", "FAIL", "STALE")
 
 # ── 统一入口能力判据：唯一真源（C26 · L-4）─────────────────────────────
@@ -255,7 +256,13 @@ def checks_common(run_dir, stage):
 
 
 def checks_stage(stage, run_dir):
-    """阶段专属检查；只做机械可判定项，语义项明确标 needs_human。"""
+    """阶段专属检查；只做机械可判定项，语义项明确标 needs_human。
+
+    C27 注：stage='all' 刻意返回空集——`--all` 的文档语义是「仅通用检查」
+    （WORK_MAP.md:31），通用项由 run_verify 调 checks_common 承担；
+    阶段项须显式 `--stage N`。曾误判为空跑并加展开逻辑，经交叉复核撤回：
+    那是改契约而非修 bug。如需全阶段验收，另加 --all-stages 参数并改文档。
+    """
     out = []
     files = member_files(run_dir)
 
@@ -328,7 +335,7 @@ def checks_stage(stage, run_dir):
                         "X=%d E=%d verdict=%s" % (x, e, d["verdict"]),
                         ",".join(d.get("files", [])[:1]) or run_dir, False))
         except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级为 UNVERIFIED·显式】：威胁判定模块不可用 → 该检查项标 UNVERIFIED，不冒充 AUTO_PASS。
-            out.append(("S3-threat-grade", "UNVERIFIED", "判定模块不可用：%s" % exc,
+            out.append(("S3-threat-grade", "UNVERIFIED", "判定模块不可用：%s" % e,
                         "threat_grade.py", False))
         out.append(("S3-channel", "UNVERIFIED", "检索渠道降档与分级语义需人工复核", "(语义项)", True))
 
@@ -343,11 +350,18 @@ def checks_stage(stage, run_dir):
 
     elif stage in (5, "5"):
         t = text_of("patent-attorney-writer")
-        m = re.search(r"(?:说明书摘要|摘要)[：:\s]*([^\n]{1,400})", t)
-        if m:
-            n = len(m.group(1).strip())
+        # C27 · R1 根治：原用单行正则抓摘要，实测抓到的是「经 python3 实测 len()=258…」
+        # 这条**证据行**（104 字符），把 548 字符的超长摘要判成 AUTO_PASS（假绿）。
+        # 改为复用 run_regression._abstract_body 唯一真源——它剥 metadata 块、
+        # 支持 **摘要正文** / 【摘要正文】 / 无标记三种排版，与 contract_enforce 同口径。
+        import run_regression as _RR
+        sec = re.search(r"^#{2,4}\s*[\d一二三四五六七八九十、\.]*\s*(?:说明书)?(?:摘要|Abstract)[^\n]*\n+(.*?)(?=\n#{1,4}\s|\Z)",
+                        t, re.M | re.S)
+        if sec:
+            n = len(_RR._abstract_body(sec.group(1)).strip())
             out.append(("S5-abstract-len", "AUTO_PASS" if n <= 300 else "FAIL",
-                        "摘要 %d 字符（≤300）" % n, "patent-attorney-writer 产出", False))
+                        "摘要正文 %d 字符（≤300 · 真源 _abstract_body）" % n,
+                        "patent-attorney-writer 产出", False))
         else:
             out.append(("S5-abstract-len", "UNVERIFIED", "未定位摘要段落（需人工核对）",
                         "(未定位)", False))
@@ -375,7 +389,7 @@ def checks_stage(stage, run_dir):
                         "越界复核 label=%s，扫描 %d 份" % (label, len(res)),
                         "boundary_guard.py", False))
         except Exception as e:  # noqa: BLE001 —— L-4 降级方向【降级为 UNVERIFIED·显式】：越界模块不可用 → 标 UNVERIFIED，不冒充 AUTO_PASS。
-            out.append(("S5-boundary", "UNVERIFIED", "越界模块不可用：%s" % exc,
+            out.append(("S5-boundary", "UNVERIFIED", "越界模块不可用：%s" % e,
                         "boundary_guard.py", False))
         out.append(("S5-c1-c8-semantics", "UNVERIFIED",
                     "C1-C8 技术含义（必要性/真实性/保护范围）必须人工确认，结构检查不替代",
@@ -447,6 +461,7 @@ def run_verify(run_dir, stage, as_json=False):
 # ─────────────────────────────────────────────────────────────
 # 反馈闭环
 # ─────────────────────────────────────────────────────────────
+# C27 · D1：历史遗留字段表（无调用方）。保留作文档，勿据此改判据。
 FEEDBACK_FIELDS = ("id", "timestamp", "type", "scope", "summary", "evidence",
                    "convert_to", "check_id", "status")
 
@@ -608,7 +623,7 @@ def self_test():
                   % ("✅" if ok5 else "❌", ok5))
             if not ok5: fails.append("模糊词豁免")
         except Exception as e:  # noqa: BLE001 —— L-4 降级方向【判红·显式】：模糊词豁免判别力自测不可用 → 直接打印 ❌，属自测失败必须暴露。
-            print("  ❌ 模糊词豁免判别力不可用：%s" % exc)
+            print("  ❌ 模糊词豁免判别力不可用：%s" % e)
             fails.append("模糊词豁免")
 
         # 元判别力：故意写错期望必须能被识别

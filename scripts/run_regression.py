@@ -510,6 +510,45 @@ def _verify_state_gate_semantics(run_dir, expect):
     return out, "从 _VERIFY.md 段落标题取到 %d 项门禁状态" % len(out)
 
 
+def _reserved_opinions(run_dir, expect, v_ok):
+    """C27 · 摘录「标题标关闭、正文却有明确保留意见」的原文（只呈现，不改判定）。
+
+    背景：L-3 的判据只认 `## G<n>` 标题末尾的状态符号。真实归档里存在
+    「标题 ✅（语义调整登记）+ 正文『未经真人逐项确认』」——判据按设计判已关闭，
+    但读者看不到那句保留意见。本函数把它摘录进 A3 详情，**不改变任何布尔判定**，
+    因此不会造成判定漂移；作用只是让「附条件关闭」的条件可见。
+
+    口径刻意收窄为完整的否定声明短语，不认单独的「确认/未确认」字样——
+    避免重蹈 L-3 第一版「提及 ≠ 关闭」的覆辙。
+    """
+    vf = os.path.join(run_dir, "_VERIFY.md")
+    txt = read(vf)
+    if not txt or not v_ok:
+        return []
+    lines = txt.split("\n")
+    marker_re = re.compile(r"^#{2,4}\s*(G\d+)\b(.*)$")
+    negatives = ("未经真人逐项确认", "未经逐项确认", "未经真人确认",
+                 "未经确认", "未经核实", "待用户确认", "确认前不关闭")
+    out = []
+    for i, line in enumerate(lines):
+        m = marker_re.match(line.strip())
+        if not m or m.group(1) not in expect or v_ok.get(m.group(1)) is not True:
+            continue
+        body = []
+        for follow in lines[i + 1:]:
+            if re.match(r"^#{2,4}\s", follow.strip()):
+                break
+            body.append(follow.strip())
+        blob = " ".join(body)
+        for kw in negatives:
+            if kw in blob:
+                sentences = re.split(r"[。！？]", blob)
+                hit = next((s for s in sentences if kw in s), kw)
+                out.append("%s 保留意见「%s」" % (m.group(1), hit.strip()[:100]))
+                break
+    return out
+
+
 def check_gates(exp, task_text, run_dir, files, a):
     """G1-G5 门禁登记核验（v2.6.0 修 S-Q4 断言锚点）。
 
@@ -550,7 +589,11 @@ def check_gates(exp, task_text, run_dir, files, a):
                         return False, (f"state.json 称门禁已关，但 _VERIFY.md 标题标记为未关闭 "
                                        f"{disagree}（两份载体分歧 → 至少一份不可信，判红；"
                                        "若汇编如实记录了未关闭，应改 state 而非改汇编）")
-                    return True, "state.json 门禁全关 + _VERIFY.md 标题标记一致"
+                    # C27：只呈现保留意见，判定不变（零漂移）。标题 ✅ 不等于
+                    # 正文没有附条件——让读者能同时看到那句条件，不再被标题误导。
+                    reservations = _reserved_opinions(run_dir, a["expect"], v_ok)
+                    suffix = ("｜⚠ " + "；".join(reservations)) if reservations else ""
+                    return True, "state.json 门禁全关 + _VERIFY.md 标题标记一致" + suffix
                 return False, f"state 未关: {missing}"
         except Exception as e:  # noqa
             return False, f"state.json 门禁读取失败: {e}"

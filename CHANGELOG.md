@@ -2,6 +2,87 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.21.0] - 2026-12-04 · C27 系统性审计与修复（基于 v2.20.0）
+
+> 三份独立审计（功能 / 技术债 / 设计）+ 主理人逐项复核。
+> 所有「确定可修」项已修复并配实测取证；需裁决项只列清单，未擅改。
+
+### Fixed（已修复 · 均有能红取证）
+- **D19【P0 假绿】legacy 前缀子串匹配绕过信封门禁**（`agent_ci_gate.py:84`）。
+  `"arch-" in "patent-search-scout"` 为真（se**arch**-scout）→ 该成员 **6/6** 产出
+  全被判 legacy 归档、退出合规扫描（其中 4 个是 l2-full-a01 真实基线）。
+  改 `startswith`，真 `arch-*` 归档仍豁免。三段式 D19-a：旧 BYPASS → 新 COVERED。
+- **D20【中】无信封分支漏记 total**（`agent_ci_gate.py:247`）。legacy/failed 分支
+  只记 failed/legacy 不记 total，而 results.json 路径先记 total 再分类 →
+  汇总出现 `failed=15 > 总信封=10`、合规率 125%/-0%。已统一先计 total。
+  三段式 D20-a：旧 SKEWED → 新 COVERED。
+- **U2【P1】`harness.py` 三处 `% exc` 未绑定变量**（:331/:378/:611）。
+  异常降级路径必抛 `NameError`，与注释承诺的 UNVERIFIED/FAIL 相反。改 `% e`。
+- **A-2【P1】preflight C3 不可读产出静默放行**（`preflight_check.py:1259`）。
+  `threat_grade` 已单列 `verdict=unreadable`，但 main 只处理 no_carrier 与 count>0
+  → 第 8 项无输出、仍报「可启动」。补 fail-closed 分支：WARN + BLOCK，RC=1。
+- **A-3【P1】Workflow D 证据路径按进程 CWD 解析**（`preflight_check.py:718`）。
+  同一 state 在包根判 BLOCK、cd 到证据目录判 PASS。改按 state 文件所在目录解析，
+  与 `harness.py:244`「相对路径按包根」同口径。两 CWD 实测结论一致。
+- **R1【P1 假绿】摘要 ≤300 三套判据分裂**（`harness.py:351`）。
+  实测 harness 单行正则抓到的是「经 python3 实测 len()=258…」证据行（104 字符），
+  把 548 字符超长摘要判 AUTO_PASS。改为复用 `run_regression._abstract_body`
+  唯一真源：真实样本 258、超长样本 558 FAIL。
+- **W3【中】`state_store.resume` 打印「⛔ 阻断」却 return 0**。与注释「机械拦截」
+  矛盾，CI 只看 RC 会放行。改为 `return 1 if blocked else 0`。
+- **A-5【中】`diagnosis_trigger.check_t2` 版本阈值空转**。docstring 与签名声明
+  `max_versions=10`，代码算了 nver 却不用。补入触发条件（语义偏差已登记：
+  nver 是累计版本节而非「本自然月」）。
+- **A-6【中】版本一致性漏检两段号**（`version_consistency.py:50`）。
+  `\bv(\d+\.\d+\.\d+)\b` 使 v2.17/v2.10 永远不可见。放宽为两位或三位；
+  同步修正两处 manifest 描述位（v2.17→v2.20.0）与 README.zh 标题/页脚（v2.10→v2.20.0），
+  历史沿革段落里的 v2.10 保留。版本位 5→7，自测变异5改为删除全部三处描述位。
+- **A-7【中】`triz_benchmark.evaluate` 硬编码 0.75**，与 CLI 的 `SUCCESS_LINE` 分叉。
+  改用 `SUCCESS_LINE`。
+- **U1【低】`workflow-d-01.expected.json` 缺 `level`** → runner 把 L2 用例显示为 L1。
+  补 `level: L2`；CHANGELOG「7 条断言」订正为 6（实测）；README 3→4 用例、
+  README.zh 24→25 脚本。
+
+### 文件结构规范化（C27）
+
+- **清理**：`.pytest_cache/`、`scripts/__pycache__/`、`tests/__pycache__/`（约 800KB 可再生缓存）、
+  `outputs/ci_gate_report.json`（门禁每次运行自动再生）——均未被 git 跟踪，删除零影响。
+- **根治 L3 样本依赖 gitignored 产物**：`l3_gate_crosscheck_verdict` 原读
+  `outputs/regression-rerun-20261201/a01`（被 .gitignore 排除），干净克隆/CI 上恒返 `ERROR`
+  → 三段式误报不符。样本入库为 `tests/baselines/_l3-crosscheck-a01/`（11 文件），
+  求值器优先读它，原 outputs 路径降为兼容回退。**模拟干净克隆实测 31/31 通过**。
+- **归档**：`outputs/perf-probe`、`outputs/regression-20261130`、
+  `outputs/regression-rerun-20261201` → `tests/baselines/_archive/`（L-5 profiling 证据与
+  C22/C25 原始运行，保留供溯源）。`outputs/` 清空，符合 `tests/baselines/README.md`
+  「outputs 只留给未来运行产物」的既定约定。
+- **同步**：基线 README 目录表 + 硬依赖警示、state_store D7 注释、`.gitignore`
+  显式声明 `.pytest_cache/`。历史产物正文中的旧 `outputs/*` 路径按既有约定保持原样（历史快照）。
+- **保留不动**：`scripts/assemble_spawn_prompt.py`（兼容 shim，27 处引用）与
+  `vendor/shared-core/assemble_spawn_prompt.py`（兜底真源，有防漂移测试守护）——
+  看似重复实为分层，删除任一都会破坏安装态/CI 开箱可用。
+
+### C27 追加处置（审计清单中可安全直修项）
+
+- **A2 阶段数口径统一**（`agents/triz-invention-team-team-lead.md:16/685`）：
+  「6 阶段 SOP」→「7 阶段 SOP（含 Phase 5.5）」；「24 个脚本」→「25 个脚本」、
+  「三用例」→「四用例（含 d-01 L2）」。与同文件 `:303`「7 阶段铁律」对齐。纯文档。
+- **U1 用例登记补齐**：`README.zh.md` 用例树 3→4、`docs/OPERATIONS.md` 用例清单补 d-01。
+- **D1 六处零引用常量标注**：`install_gate_hooks.py:159/164/167`、`harness.py:56/464`、
+  `preflight_selftest.py:71` 加「历史遗留·无调用方」注释。**不删除**——保留文档语义，
+  且删除无任何行为变化，标注足以防止误改。
+- **不直修（列清单交裁决）**：`verify_host()` 返回值结构（波及 4 包共享宿主自检，
+  且 `not_needed` 状态在 self_gate 显示层会被误标红）；C2 组合策略机械校验；
+  二审职责终局；W5 早期阶段门禁限定；benchmark 三表自派生；诊断登记表 8 行补录；
+  Phase 5.5 入验收链；`forbidden_boundary` 装配器注入；管家确认门凭据；
+  `self_gate --self-test` 发布链挂载；hook 版本控制方案；`A02b.md` 基线内一次性简报。
+
+### 判定零漂移与回归
+- 三段式验证台 **29→31 项**（新增 D19-a / D20-a），`--stage all --ref /tmp/triz-v2170`
+  **31/31 符合预期**。
+- `self_gate.py` 无参 **22/22**；`--self-test` 全通过；`agent_ci_gate --strict`
+  信封 10 全合规 failed 0；`compileall` RC=0。
+- C3 不可读样本 RC=1、干净样本 RC=0（双向）；两 CWD 下 Workflow D 结论一致。
+
 ## [2.20.0] - 2026-12-03
 
 > **C26 轮：执行 C25 报告 §5 的 L-1~L-8 八项建议 + 连带发现并根治 3 项（D16 P0、D17 中、L-3 二次修复）。**
@@ -39,7 +120,7 @@ All notable changes to the **TRIZ Invention Team** will be documented here. The 
   （此前硬编码 `if phase < 5`，Phase 5.5 会被误当终止阶段）；
   SOP 由「6阶段铁律」升为「7阶段铁律」，新增 Phase 5.5 三小节
   （5.5a 证归档 / 5.5b 衡自新 / 5.5c 知续存，串行不可合并）+ 四项门禁 + 跳过条件。
-  配新回归用例 `workflow-d-01`（9 成员全链路 + 7 条断言），正样本 6/6 PASS，
+  配新回归用例 `workflow-d-01`（9 成员全链路 + 6 条断言（C27 订正：原写 7 条，实测 6 条）），正样本 6/6 PASS，
   抽掉 knowledge-steward 后 A2/A6 双判红。
 
 ### Fixed（缺陷修复）

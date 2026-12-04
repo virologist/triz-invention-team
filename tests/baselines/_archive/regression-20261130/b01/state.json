@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.2.0",
+  "task_id": "T-20261130-B01",
+  "phase": 1,
+  "domain": "",
+  "invention_name": "",
+  "search_rounds": 0,
+  "verdicts": {
+    "examiner": {
+      "result": null,
+      "score": null,
+      "confidence": null
+    },
+    "second_opinion": {
+      "result": null,
+      "score": null,
+      "confidence": null
+    }
+  },
+  "gates": {
+    "search_3rounds_complete": false,
+    "trinity_verdict_pass": false,
+    "c1_c8_confirmed": false,
+    "disclosure_gap_scan": false,
+    "g5_format_compliant": false
+  },
+  "conditions": {},
+  "evidence": {
+    "search_report": "",
+    "verdict_report": ""
+  },
+  "retry_counts": {
+    "contradiction-analyst": 0
+  },
+  "confirmed_items": {},
+  "conflicts": [],
+  "metrics": {
+    "total_duration_ms": 0,
+    "total_duration_ms_wall": 0,
+    "agent_calls": 0,
+    "duration_source": "lead_measured",
+    "loopback_count": 0
+  },
+  "history": [
+    {
+      "ts": "2026-11-30T15:04:23",
+      "note": "init（task=T-20261130-B01，1 成员）"
+    },
+    {
+      "ts": "2026-11-30T15:04:23",
+      "note": "phase=1"
+    }
+  ],
+  "updated_at": "2026-11-30T15:04:23"
+}

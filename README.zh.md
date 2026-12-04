@@ -1,4 +1,4 @@
-# TRIZ 通用发明专家团（v2.10）
+# TRIZ 通用发明专家团（2.21.0）
 
 > **跨领域 TRIZ 发明团队**：从矛盾建模 → 三轮专利查新 → 模拟审查 → 交底书与申请文件撰写，**陪跑至中国发明专利申请草稿**。
 
@@ -126,11 +126,11 @@ triz-invention-team/                          # ← 仓库根 = 插件本体（�
 ├── agents/                                   # 10 个代理角色定义（Markdown）
 ├── skills/                                   # 4 个技能包
 │   ├── triz-matrix/  patent-law/  claims-drafting/  agent-protocol/
-├── scripts/                                  # 24 个脚本（CI gate + 门禁 + 工具链）
+├── scripts/                                  # 25 个脚本（CI gate + 门禁 + 工具链）
 ├── docs/                                     # architecture · OPERATIONS · diagnosis-protocol
 │                                              # · CONTRACT_ENFORCEMENT · routing-log · evolution-log.tsv
 ├── tests/                                    # 回归用例 + 基线 + 联邦一致性测试
-│   ├── cases/        # 3 个用例（A/B/C workflow）
+│   ├── cases/        # 4 个用例（A/B/C workflow + d-01 Phase 5.5 L2 全团队）
 │   └── baselines/    # L1/L2 实测基线归档
 ├── knowledge/                                # 跨任务知识沉淀（专利族谱 patent-family.jsonl）
 ├── vendor/                                   # 联邦兜底
@@ -202,4 +202,4 @@ Apache-2.0 — 见 [`LICENSE`](LICENSE)。专利授权明示，允许商用，�
 
 ---
 
-— 作者：TZUVet · v2.10 · 为中国发明专利工业化质量而建。
+— 作者：TZUVet · 2.21.0 · 为中国发明专利工业化质量而建。

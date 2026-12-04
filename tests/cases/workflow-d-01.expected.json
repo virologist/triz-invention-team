@@ -1,5 +1,6 @@
 {
  "case_id": "workflow-d-01",
+ "level": "L2",
  "workflow": "A+5.5",
  "target_member": "full-team",
  "task_package": "workflow-d-01.task.md",

@@ -125,7 +125,7 @@
 
 ## 五、回归测试（v2.5.0+）
 
-- 用例：`tests/cases/`（workflow-a-01 L2 全链路 / b-01 analyst L1 / c-01 scout L1）
+- 用例：`tests/cases/`（workflow-a-01 L2 全链路 / b-01 analyst L1 / c-01 scout L1 / d-01 Phase 5.5 全团队 L2）
 - 用法与断言表：`tests/README.md`
 - 运行产物落 `outputs/regression-<date>/<case>/`（含 `_VERIFY.md` + `metrics.jsonl` + `regression_report__*.json`）
   > 注：历史基线已资产化归档于 `tests/baselines/`（`l2-full-a01` / `l1-analyst-b01` /

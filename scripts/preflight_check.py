@@ -712,11 +712,19 @@ def check_workflow_d_gate(state_path):
             "（state.evidence 键；文件缺失 = 视为未查新）" % "、".join(missing_ev))
         return
     # 证据路径必须真实存在（防登记了假路径）
+    # C27 · 审计A-3 根治：原用 os.path.abspath(fp) 按**进程 CWD** 解析，
+    # 同一 state 在包根执行判 BLOCK、cd 到证据目录执行判 PASS（实测）。
+    # 与 harness.py:244「相对路径按 PKG 解析」形成同概念两套口径。
+    # 改为按 **state 文件所在目录** 解析——证据路径是 state 的一部分，
+    # 基准必须是 state 本身，而非调用者碰巧站在哪个目录。
+    state_base = os.path.dirname(os.path.abspath(state_path))
     fake = []
     for k in ("search_report", "verdict_report"):
         fp = ev.get(k)
-        if fp and not os.path.isfile(os.path.abspath(fp)):
-            fake.append(f"{k}={fp}")
+        if fp:
+            resolved = fp if os.path.isabs(fp) else os.path.join(state_base, fp)
+            if not os.path.isfile(resolved):
+                fake.append(f"{k}={fp}")
     if fake:
         blk("12. Workflow D 前置闸：证据路径不存在 %s" % "；".join(fake))
         return
@@ -1253,7 +1261,18 @@ def main():
         after_member = args.after_search or "patent-search-scout"
         x_count, e_count, detail = scan_x_grade(after_member, args.outputs_dir)
         verdict = detail.get("verdict", "no_carrier")
-        if verdict == "no_carrier":
+        if verdict == "unreadable":
+            # C27 · 审计A-2 根治：threat_grade 已把「产出不可读」单列为 verdict，
+            # 但此处只处理 no_carrier / x>0 / e>0 → unreadable 落进静默分支：
+            # 第 8 项**一行都不输出**，preflight 仍报「可启动」（fail-open）。
+            # 与 harness 的 UNVERIFIED（RC=3）判定冲突。这里改为显式 BLOCK：
+            # 损坏的产出无法证明"无 X/E 级文献"，C3 闸门不得静默放行。
+            bad = detail.get("unreadable_files") or []
+            wrn("8. C3 检查点：%s 的产出不可读（%s）——无法机械判定 X/E 级计数，"
+                "须修复编码后重跑（不按「无威胁」放行）"
+                % (after_member, ",".join(bad) or "未知文件"))
+            blk("8. C3 检查点不可判定：产出损坏 → 阻断（fail-closed）")
+        elif verdict == "no_carrier":
             # S-E53：count=0 有两种含义——「确实无威胁」与「未识别到分级载体」。
             # 二者不可混同：恒返回 0 = 幽灵验证项形态 B。此处显式 WARN，
             # 提示人工确认产出结构，而非静默当作「无威胁」放行。

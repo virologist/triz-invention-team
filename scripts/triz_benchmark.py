@@ -174,7 +174,9 @@ class TrizBenchmark:
             return {"success": False, "score": 0.0,
                     "detail": "trajectory 缺 output_dir（solve 侧须落盘成员产出目录）"}
         score, detail, _ = evaluate_case(task["id"] if isinstance(task, dict) else task.id, run_dir)
-        return {"success": score >= 0.75, "score": score, "detail": detail}
+        # C27 · 审计A-7：原写死 0.75，与 CLI 门禁用 SUCCESS_LINE 判通过分叉。
+        # 调整成功线后演化闭环与 CI 静默口径不一致。
+        return {"success": score >= SUCCESS_LINE, "score": score, "detail": detail}
 
 
 def _dir_has_member(run_dir, case_id):

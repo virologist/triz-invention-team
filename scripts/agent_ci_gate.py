@@ -82,7 +82,12 @@ def _is_legacy_name(name: str) -> bool:
     判据：文件名含 legacy 归档前缀，或文件名内嵌日期早于 LEGACY_CUTOFF。
     """
     legacy_prefixes = ("arch-", "tiebreak-", "search-r2-", "integration-")
-    if any(p in name for p in legacy_prefixes) or "search-r2" in name:
+    # C27 · D19 根治：原用 `p in name` 做子串匹配 → "arch-" 命中
+    # "patent-search-scout"（se**arch-**scout），该成员**全部**产出被误判 legacy，
+    # 直接绕过信封合规扫描（实测 6/6 命中，其中 4 个是 l2-full-a01 真实基线）。
+    # legacy 前缀按命名契约只出现在**文件名开头**，改为 startswith 后
+    # 真归档 arch-2025... 仍豁免、patent-search-scout 不再被误放行。
+    if any(name.startswith(p) for p in legacy_prefixes):
         return True
     m = re.search(r"(20\d{2})(\d{2})(\d{2})", name)
     if m:
@@ -244,6 +249,12 @@ def _process_baseline_markdown(md_path: Path, schema: dict) -> dict:
         # S-E40：fallback 路径补 legacy 判定——旧基线无信封属预期归档，
         # 计 legacy（不计入合规率分母）而非 failed，否则 pre-commit hook 会
         # 被历史归档误伤阻断。
+        # C27 · D20 根治：legacy / failed 两条分支此前只记 legacy、failed，
+        # **漏记 total**，而 results.json 路径是先 `total += 1` 再分类。
+        # 两条路径口径不一致 → 汇总出现 failed(15) > 总信封(10)、
+        # 合规率 125% 或 -0% 的荒谬值。判定（--strict 只看 failed）未受影响，
+        # 但报告失真会误导发布决策，故统一先计 total。
+        report["total"] += 1
         if _is_legacy_name(md_path.name):
             report["legacy"] += 1
             report["details"].append({"sender": md_path.stem, "result": "LEGACY",

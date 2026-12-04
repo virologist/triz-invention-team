@@ -20,6 +20,10 @@
 __pycache__/
 *.pyc
 
+# pytest 副产物（C27：显式声明，不再依赖其内嵌 .gitignore `*`
+# —— preflight 的 README 结构判据已改用 git 权威集合，此处仅为文档化意图）
+.pytest_cache/
+
 # 门禁派生报告（本地生成，不入库）
 outputs/
 

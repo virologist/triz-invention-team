@@ -97,7 +97,8 @@ LOOPBACK_MAX = 2               # S-E10：全局回流上限，超限升级 L4 �
 def verdict_slot(v, name):
     """读取 verdicts.<name>，统一归一为 (result, score, confidence) 三元组。
 
-    v2.19.0（D7 修复）：真实归档（outputs/regression-rerun-20261201/a01/state.json）
+    v2.19.0（D7 修复）：真实归档（C27 起路径为
+    tests/baselines/_l3-crosscheck-a01/state.json，原 outputs/regression-rerun-20261201/a01）
     的 verdicts 写成**标量字符串**（"yellow" / "conditional"），而 STATE_TEMPLATE
     定义的是嵌套 dict（{"result":..., "score":..., "confidence":...}）。
     cmd_resume 此前直接 `v.get('examiner', {}).get('result')` → 标量形态下
@@ -268,8 +269,13 @@ def cmd_resume(args):
     print(f"   回流计数：{state.get('metrics', {}).get('loopback_count', 0)}/{LOOPBACK_MAX}"
           + (" ⛔ 已达上限→升级 L4 用户裁决" if state.get('metrics', {}).get('loopback_count', 0) >= LOOPBACK_MAX else ""))
     # S-E18：查新未完成时禁止推进 Phase 4/5（机械拦截，非散文）
+    # C27 · W3 根治：此前这里只 print 「⛔ 阻断」却仍 `return 0`，
+    # 与注释「机械拦截，非散文」矛盾——调用方（CI/主理人）只看 RC 会放行。
+    # 阻断必须以退出码表达，否则等于「喊停但不拦」。
+    blocked = False
     if phase >= 3 and not g.get("search_3rounds_complete"):
         print("   ⛔ 阻断：三轮查新未完成（G1=false），禁止进入 Phase 4/5；须重跑 R1-R3")
+        blocked = True
     # v2.19.0（D7）：verdicts 兼容 dict / 标量两种落盘形态，避免真实归档上崩溃
     ex_result, ex_score, _ex_conf = verdict_slot(v, "examiner")
     so_result, so_score, _so_conf = verdict_slot(v, "second_opinion")
@@ -284,7 +290,7 @@ def cmd_resume(args):
     hist = state.get("history", [])
     if hist:
         print(f"   最近轨迹：{hist[-1]['ts']} — {hist[-1]['note'][:60]}")
-    return 0
+    return 1 if blocked else 0
 
 
 def cmd_reset_for_rework(args):

@@ -49,7 +49,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.dirname(HERE)
 
 # 描述文字里内嵌版本号的匹配形态：(v2.13.0) / v2.13.0 / for CN invention patents v2.13
-_DESC_VER_RE = re.compile(r"\bv(\d+\.\d+\.\d+)\b")
+# C27 · 审计A-6：原正则只认三段式，v2.17 / v2.10 这类两段号永远不可见，
+# 导致仓库 description 停留 v2.17 而门禁宣称 5 位一致。放宽为两段或三段。
+_DESC_VER_RE = re.compile(r"\bv(\d+\.\d+(?:\.\d+)?)\b")
 
 # 固定 version 字段位（collect_versions 的真源表；提升为模块级只为了让位数下限
 # 由表长派生，取值顺序与内容逐字未变）。文件缺失时仍会追加一条带 error 的记录，
@@ -254,11 +256,30 @@ def self_test(root=None):
         #   修复前：描述位 0 命中 → 门禁退回 4 位、distinct==1、missing==0
         #   → 输出「4 个版本位一致」且 RC=0（S-E78 护栏被静默绕过）。
         #   修复后：check() 必须报「缺检查位」（missing>0 且位数低于下限）。
-        data_c = _read_json(cp)
-        desc_backup = data_c["metadata"]["description"]
-        data_c["metadata"]["description"] = re.sub(
-            _DESC_VER_RE, "无版本号", desc_backup)
-        _write_json(cp, data_c)
+        # C27 适配：描述位由 3 个 manifest 各自贡献。原自测只删 Claude metadata
+        # 一处，另两处仍命中 → n_desc=2 ≥ MIN_DESC_SITES=1 → 判据不再报缺检查位。
+        # 这是**自测样本失效**（产品判据未变），改为删掉全部三处描述位。
+        desc_backups = {}
+        for rel, getter in (
+            (".codebuddy-plugin/plugin.json", lambda d: d.get("description")),
+            (".codebuddy-plugin/marketplace.json",
+             lambda d: d.get("plugins", [{}])[0].get("description")),
+            (".claude-plugin/marketplace.json",
+             lambda d: d.get("metadata", {}).get("description")),
+        ):
+            fp = os.path.join(td, rel)
+            obj = _read_json(fp)
+            desc_backups[rel] = getter(obj)
+            # 逐处替换字段值：只改 description，不动 version 字段
+            if rel.endswith("plugin.json") and "marketplace" not in rel:
+                obj["description"] = re.sub(_DESC_VER_RE, "无版本号", getter(obj))
+            elif "marketplace" in rel and rel.startswith(".codebuddy"):
+                obj["plugins"][0]["description"] = re.sub(
+                    _DESC_VER_RE, "无版本号", getter(obj))
+            else:
+                obj["metadata"]["description"] = re.sub(
+                    _DESC_VER_RE, "无版本号", getter(obj))
+            _write_json(fp, obj)
         sites5, distinct5, n_missing5 = check(td)
         ok5 = (n_missing5 > 0 and len(sites5) < MIN_VERSION_SITES)
         print("  %s 删描述内嵌版本号 → 报缺检查位 | 实得 %d 位 distinct=%s missing=%d（下限 %d）"
@@ -267,8 +288,16 @@ def self_test(root=None):
         if not ok5:
             fails.append("删描述内嵌版本号未报缺检查位")
         # 还原 → 必须恢复 PASS（含位数达标），证明判据不是一律判红
-        data_c["metadata"]["description"] = desc_backup
-        _write_json(cp, data_c)
+        for rel, desc in desc_backups.items():
+            fp = os.path.join(td, rel)
+            obj = _read_json(fp)
+            if rel.endswith("plugin.json") and "marketplace" not in rel:
+                obj["description"] = desc
+            elif "marketplace" in rel and rel.startswith(".codebuddy"):
+                obj["plugins"][0]["description"] = desc
+            else:
+                obj["metadata"]["description"] = desc
+            _write_json(fp, obj)
         sites5r, distinct5r, n_missing5r = check(td)
         ok5r = (n_missing5r == 0 and len(distinct5r) == 1
                 and len(sites5r) - len(FIXED_SITES) >= MIN_DESC_SITES)

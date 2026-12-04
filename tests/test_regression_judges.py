@@ -677,9 +677,15 @@ def l3_gate_crosscheck_verdict(ref):
 
     两个样本合起来才证明判据**真在比对状态**，而不是恒红或恒绿。
     """
+    # C27 · 样本入库：`outputs/` 被 .gitignore 排除，干净克隆/CI 上两处候选都不存在
+    # → 本求值器恒返 ERROR，三段式验证台误报不符。改为优先读入库夹具
+    # `tests/baselines/_l3-crosscheck-a01/`（下划线前缀 = 回归夹具区，门禁豁免），
+    # 原 outputs 路径降为兼容回退（老工作区仍可用）。
     candidates = [
-        os.path.join(ref, "outputs", "regression-rerun-20261201", "a01"),
+        os.path.join(PKG, "tests", "baselines", "_l3-crosscheck-a01"),
+        os.path.join(ref, "tests", "baselines", "_l3-crosscheck-a01"),
         os.path.join(PKG, "outputs", "regression-rerun-20261201", "a01"),
+        os.path.join(ref, "outputs", "regression-rerun-20261201", "a01"),
     ]
     src = next((c for c in candidates
                 if os.path.isdir(c) and os.path.isfile(os.path.join(c, "_VERIFY.md"))), None)
@@ -839,6 +845,76 @@ def l8_phase55_verdict(ref, variant="pos"):
         return "6/6" if (a2 is True and a6 is True) else "放水"
     # 负样本：两处都必须拦住
     return "拦下" if (a2 is False and a6 is False) else "漏放"
+
+
+def d19_legacy_prefix_verdict(ref):
+    """D19：legacy 前缀判据不得用子串匹配。
+
+    "arch-" 是 "patent-search-scout" 的子串（se**arch-**scout）。旧版用
+    `p in name` → 该成员全部产出被判 legacy、绕过信封合规扫描。
+    正确行为：假文件名 → 不豁免；真 arch- 前缀 → 必须仍豁免（防过度收紧）。
+
+    返回 BYPASS（假绿）/ COVERED（正确）/ OVERSTRICT（真归档也被扫）。
+    """
+    code = (
+        "import sys,json;"
+        "sys.path.insert(0,%r);"
+        "import agent_ci_gate as G;"
+        "print(json.dumps({"
+        "'scout':G._is_legacy_name('T-20261203-A01__patent-search-scout.md'),"
+        "'arch':G._is_legacy_name('arch-20250101-a01__patent-search-scout.md')}))"
+    ) % os.path.join(ref, "scripts")
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        return "ERROR"
+    try:
+        d = json.loads(p.stdout)
+    except Exception:
+        return "ERROR"
+    if d.get("scout") and d.get("arch"):
+        return "BYPASS"
+    if not d.get("scout") and d.get("arch"):
+        return "COVERED"
+    if not d.get("scout") and not d.get("arch"):
+        return "OVERSTRICT"
+    return "UNKNOWN"
+
+
+def d20_envelope_count_verdict(ref):
+    """D20：无信封基线的 total 必须与 failed 同步计数。
+
+    旧版 `_process_baseline_markdown` 在 no-envelope 分支记 failed=1 却不记
+    total → 汇总出现 failed(15) > 总信封(10)、合规率 125%/-0%。
+    正确行为：total=1 且 failed=1（与 results.json 路径口径一致）。
+
+    返回 SKEWED（口径错）/ COVERED（正确）/ OTHER。
+    """
+    code = (
+        "import sys,json,tempfile;"
+        "sys.path.insert(0,%r);"
+        "import agent_ci_gate as G;"
+        "from pathlib import Path;"
+        # 文件名刻意避开 "arch-" 子串（patent-search-scout 含 se**arch**-），
+        # 否则旧版会先踩 D19 走 legacy 分支，掩盖 D20 的 total 漏记。
+        "d=Path(tempfile.mkdtemp())/'T-20261203-A01__patent-examiner-sim.md';"
+        "d.write_text('agent_id: patent-examiner-sim\\ndeliverable_summary: 无信封\\n',"
+        "encoding='utf-8');"
+        "schema=json.loads(G.ENVELOPE_SCHEMA_PATH.read_text(encoding='utf-8'));"
+        "r=G._process_baseline_markdown(d,schema);"
+        "print(json.dumps({'total':r['total'],'failed':r['failed']}))"
+    ) % os.path.join(ref, "scripts")
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        return "ERROR"
+    try:
+        d = json.loads(p.stdout)
+    except Exception:
+        return "ERROR"
+    if d.get("failed") == 1 and d.get("total") == 0:
+        return "SKEWED"
+    if d.get("failed") == 1 and d.get("total") == 1:
+        return "COVERED"
+    return "OTHER"
 
 
 # ══════════════════ 检查表 ══════════════════
@@ -1117,6 +1193,22 @@ def build_checks():
         "desc": "workflow-d-01 负样本：缺 knowledge-steward → A2/A6 双判红（防用例恒绿）",
         "run": lambda ref: l8_phase55_verdict(ref, "neg"),
         "pre": "NOCASE", "post": "拦下",
+    })
+
+    # D19：legacy 前缀子串匹配 → patent-search-scout 全员绕过信封门禁
+    checks.append({
+        "id": "D19-a", "defect": "D19", "polarity": "假绿",
+        "desc": "legacy 前缀须按文件名开头判定：patent-search-scout 不得被 arch- 子串误放行",
+        "run": lambda ref: d19_legacy_prefix_verdict(ref),
+        "pre": "BYPASS", "post": "COVERED",
+    })
+
+    # D20：无信封分支漏记 total → 合规率 >100% / 负数，报告失真
+    checks.append({
+        "id": "D20-a", "defect": "D20", "polarity": "假绿",
+        "desc": "无信封基线 total 须与 failed 同步计数（0/15 的失真口径必须归正）",
+        "run": lambda ref: d20_envelope_count_verdict(ref),
+        "pre": "SKEWED", "post": "COVERED",
     })
 
     return checks, tmp

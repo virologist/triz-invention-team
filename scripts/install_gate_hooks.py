@@ -156,6 +156,8 @@ BLOCK_HOSTFIX_RELEASE_SYNC = """{begin}
 #     PUSH_RC=${PIPESTATUS[0]}
 # 修复需要改**管道所在的 if 结构**（把退出码在 if 内部捕获），
 # 单行替换做不到，故采用「赋值语句替换 + if 结构重写」两步。
+# C27 · D1：以下三组锚点常量为历史遗留，**无调用方**（AST+grep 确认）。
+# 当前注入点已改为结构性定位（见 _hostfix_injection_pos），改这些常量不产生行为变化。
 _HOSTFIX_PUSH_RC_NEW = "PUSH_RC=$_triz_push_rc"
 
 # 修复块注入锚点：紧贴第一处 PIPESTATUS 使用之前。

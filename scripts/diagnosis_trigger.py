@@ -79,9 +79,17 @@ def check_t2(max_days=31, max_versions=10):
     nver = 0
     if os.path.isfile(CHANGELOG):
         nver = len(re.findall(r"^## \[[0-9]", open(CHANGELOG, encoding="utf-8").read(), re.M))
-    triggered = gap > max_days
-    detail = f"距上次诊断登记 {gap} 天（阈值 {max_days}），CHANGELOG 版本节 {nver} 个"
-    return triggered, detail, ([f"gap={gap}d"] if triggered else [])
+    # C27 · 审计A-5 根治：原 `triggered = gap > max_days` 完全不用 nver，
+    # 而 docstring/签名声明「本自然月版本迭代 ≥10 也触发」——判据空转。
+    # 注意 nver 是 CHANGELOG 累计版本节，不是「本自然月」；此处按保守口径
+    # 仅作总版本数阈值（语义偏差如实登记，不做日期解析猜测）。
+    triggered = (gap > max_days) or (nver >= max_versions)
+    reasons = ([f"gap={gap}d"] if gap > max_days else [])
+    if nver >= max_versions:
+        reasons.append(f"versions={nver}>={max_versions}")
+    detail = (f"距上次诊断登记 {gap} 天（阈值 {max_days}），"
+              f"CHANGELOG 版本节 {nver} 个（阈值 {max_versions}）")
+    return triggered, detail, reasons
 
 
 def check_t3(n=10):
