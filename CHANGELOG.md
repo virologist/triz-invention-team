@@ -2,6 +2,27 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.22.0] - 2026-12-05 · C29 系统性回顾 + 九项可靠性根治（基于 v2.21.1）
+
+> Minor 发布：F1/F2/F5/F6/F7/F9 改造了判据行为（判红/判绿口径、正则边界、AST 发现侧），按语义化版本取 minor。F3/F4/F8 为健壮性修复，文档口径同步零行为风险。
+
+### Fixed（实跑复现 · 配能红三段式 · 详见工作区 `04-test/C29_修复取证记录.md`）
+- **F1【P1 假绿】** `run_regression.check_gates`：`_VERIFY.md` 任一 G 段无状态符号 → 全量返回 None → 显式 ❌ 被当「不可判定」放过（破 C26 L-3 防自证循环）。改逐项 tri-state，False 即判红。
+- **F2【P1 假红】** `self_gate.discover_selftest_scripts`：`--help` 全文子串匹配，说明文字提到 `self-test` 字面即误判漏挂（一次文档措辞可阻断发布）。改独立选项行/AST 判据。
+- **F3【P1】** `agent_ci_gate.py:602`：报告写盘无 try，只读环境下 10/10 合规仍 `PermissionError`/RC=1。改为写盘失败仅 WARN、由契约判定决定 RC。
+- **F8【P1】** `harness.py:430-432`：每次 verify 写包内 `.harness/verify_state.json`，只读安装态崩溃、自测有副作用。改为写指纹失败降级 WARN，不改验证结论。
+- **F4【P2】** `token_budget_check.py`：命中文件但零行可计量仍报 0 tokens/RC=0（幽灵计量）。改为明确报错 RC=1。
+- **F5【P2】** `diagnosis_trigger.check_t2`：把 CHANGELOG 累计版本节数当「本自然月迭代」→ T2 恒真。改为按月解析窗口口径。
+- **F6【P2】** `version_consistency._DESC_VER_RE`：`\b` 在中文相邻处失效（`版本v2.21.1发布`→漏检）。改显式字符类边界 + 中文正反例。
+- **F7【P2】** `contract_enforce._clean_for_forbidden_scan`：标题型自检节 marker 行置位后被同行的标题复位清掉，禁词未清洗（潜在假红）。置位后 continue。
+- **F9【P2】** `state_store.resume`：畸形 `history[]` 缺 `ts`/`note` 直接 KeyError。改防御取值 + 负例。
+
+### Changed（文档口径同步 · 零行为风险）
+- 版本位描述「5 个」→「当前 7 个（4 固定 + 3 描述，下限 5）」：`version_consistency.py` / `self_gate.py` / `OPERATIONS.md`。
+- 「6 阶段 SOP」→「7 阶段（含 Phase 5.5）」、「三用例回归」→「四用例（含 d-01）」：`WORK_MAP.md`。
+- `OPERATIONS.md` 脚本数 24→25；`README.md` 门禁命令块补 `self_gate.py` 唯一汇总入口。
+- `diagnosis-protocol.md` §六登记表补登 v2.13–v2.21 共 9 行，标「未回检·历史补录」，不冒充已回检。
+
 ## [2.21.1] - 2026-12-04 · 归档区清理 + C28 残余修复（基于 v2.21.0）
 
 > Patch 发布：本轮判定逻辑未变（verify_host 的 ok 不变），仅诊断信息修复 + 归档清理。

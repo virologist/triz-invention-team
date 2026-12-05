@@ -397,15 +397,25 @@ def checks_stage(stage, run_dir):
     return out
 
 
+def verify_state_path():
+    """指纹状态文件路径（C29-F8）：默认包内 .harness/verify_state.json，
+    可用环境变量 TRIZ_VERIFY_STATE 覆盖——self-test 用它指向临时目录，
+    避免测试本身污染真源状态文件。
+    """
+    return os.environ.get("TRIZ_VERIFY_STATE") or VERIFY_STATE
+
+
 def run_verify(run_dir, stage, as_json=False):
     checks = checks_common(run_dir, stage)
     checks += checks_stage(stage, run_dir)
 
     # 内容变化后重新验证：对比上次指纹，变化项标 STALE
+    # C29-F8：指纹路径可覆盖（self-test 临时路径 / 只读降级取证）。
+    vsp = verify_state_path()
     prev = {}
-    if os.path.isfile(VERIFY_STATE):
+    if os.path.isfile(vsp):
         try:
-            prev = json.load(open(VERIFY_STATE, encoding="utf-8")).get("fingerprints", {})
+            prev = json.load(open(vsp, encoding="utf-8")).get("fingerprints", {})
         except Exception:  # noqa: BLE001 —— L-4 降级方向【降级为空基线·显式】：读不出上轮结果时 prev={}，本轮按「全新增」处理并在报告中体现。
             prev = {}
     newfp = {}
@@ -427,9 +437,16 @@ def run_verify(run_dir, stage, as_json=False):
                        "%d 个检查对象内容已变化，须重新验证：%s" % (len(stale), ",".join(stale[:3])),
                        ",".join(stale[:3]), False))
 
-    os.makedirs(os.path.dirname(VERIFY_STATE), exist_ok=True)
-    json.dump({"checked_at": now(), "run_dir": run_dir, "fingerprints": newfp},
-              open(VERIFY_STATE, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    # C29-F8：写指纹是派生副作用，只读包 / 受限 CI 下失败只 WARN，
+    # 绝不改变本轮验证结论与退出码（STALE 检测本轮跳过即可）。
+    try:
+        os.makedirs(os.path.dirname(vsp), exist_ok=True)
+        with open(vsp, "w", encoding="utf-8") as _fh:
+            json.dump({"checked_at": now(), "run_dir": run_dir, "fingerprints": newfp},
+                      _fh, ensure_ascii=False, indent=2)
+    except OSError as exc:  # noqa —— L-4 降级方向【降级告警·显式】：指纹写失败仅告警，不改验证结论。
+        print("  ⚠️ 本次无法记录指纹，STALE 检测跳过（%s: %s）"
+              % (type(exc).__name__, exc))
 
     n_fail = sum(1 for c in checks if c[1] == "FAIL")
     n_unver = sum(1 for c in checks if c[1] in ("UNVERIFIED", "STALE"))
@@ -573,7 +590,11 @@ def self_test():
     import tempfile
     fails = []
     print("🧪 harness 判别力自测\n")
+    # C29-F8：--self-test 的 run_verify 探针改为写临时路径，杜绝污染真源
+    # .harness/verify_state.json（旧实现每次自测都刷新真源文件 mtime）。
+    _prev_vsp = os.environ.get("TRIZ_VERIFY_STATE")
     with tempfile.TemporaryDirectory() as td:
+        os.environ["TRIZ_VERIFY_STATE"] = os.path.join(td, "verify_state.json")
         # 空运行目录：必须有 UNVERIFIED，且退出码 = 3（不假绿）
         rc = run_verify(td, 3, as_json=False)
         ok = (rc == 3)
@@ -718,6 +739,11 @@ def self_test():
             if not ok_m:
                 fails.append("CHECK-RT-004 判别力(%s)" % _kind)
 
+    # C29-F8：恢复指纹路径环境变量，避免自测污染调用进程环境。
+    if _prev_vsp is None:
+        os.environ.pop("TRIZ_VERIFY_STATE", None)
+    else:
+        os.environ["TRIZ_VERIFY_STATE"] = _prev_vsp
     if fails:
         print("\n❌ 自测失败：%s" % fails); return 1
     print("\n✅ 自测全通过"); return 0

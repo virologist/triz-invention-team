@@ -654,6 +654,10 @@ def _clean_for_forbidden_scan(text):
             line,
         ):
             in_selfcheck = True
+            # C29-F7：marker 行自身若恰好是标题（`### 禁用词机械自查`），
+            # 下面的「遇标题即复位」会在同一行把 flag 清掉 → 整节失效。
+            # 置位后立即 continue，让复位只作用于**后续**的下一个标题。
+            continue
         if in_selfcheck and re.match(r"^#{1,4}\s", line):
             in_selfcheck = False
         if in_selfcheck:
@@ -1240,6 +1244,32 @@ def main():
             ok_all &= fc_ok
         except Exception as e:  # noqa: BLE001 —— L-4 降级方向【判红·显式】：四源差集探针异常 → 打印 ❌（fail-closed：不可判定≠放过）。
             print(f"  ❌ 四源差集探针执行异常：{e}")
+            ok_all = False
+
+        # ── 自测6：标题型自检节整节清洗（C29-F7 双向负例）──────────────────
+        # 正向：自检节以 `### 禁用词机械自查` 标题开头时，节内禁词必须被整节跳过；
+        # 反向：自检节外的正文禁词必须仍被保留在扫描文本中（防「一律清洗」把真违规洗掉）。
+        print("== 自测6：标题型自检节整节清洗（C29-F7）==")
+        try:
+            sec_text = ("## 权项\n1. 一种装置。\n\n"
+                        "### 禁用词机械自查\n- 大约\n- 左右\n- 等等\n\n"
+                        "## 结论\n完成\n")
+            cleaned = _clean_for_forbidden_scan(sec_text)
+            leaked = [w for w in ("大约", "左右", "等等") if w in cleaned]
+            pos_ok = not leaked
+            print("  %s 标题型自检节内禁词 → 整节跳过（残留 %s）"
+                  % ("✅" if pos_ok else "❌", leaked))
+            ok_all &= pos_ok
+
+            body_text = ("## 权项\n本权项大约为一种装置。\n\n"
+                         "### 禁用词机械自查\n- 大约\n\n## 结论\n完成\n")
+            cleaned2 = _clean_for_forbidden_scan(body_text)
+            neg_ok = "大约" in cleaned2  # 正文里的「大约」不得被清洗掉
+            print("  %s 自检节外正文禁词 → 保留（正文命中=%s）"
+                  % ("✅" if neg_ok else "❌", "大约" in cleaned2))
+            ok_all &= neg_ok
+        except Exception as e:  # noqa: BLE001 —— 判红·显式：清洗探针异常必须暴露。
+            print(f"  ❌ 标题型自检节清洗探针异常：{e}")
             ok_all = False
         return 0 if ok_all else 1
 

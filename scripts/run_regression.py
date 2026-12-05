@@ -466,7 +466,9 @@ def _verify_state_gate_semantics(run_dir, expect):
       本判据能抓的是**前后矛盾**（state 说关了、汇编标题写 ❌），
       抓不到「两份都撒谎且口径一致」。这是已知残余风险，不因本判据而消失。
 
-    返回 ({gate: True|False|None}, 说明)。
+    返回 ({gate: True|False|None}, 说明)——**恒返回逐项 tri-state 字典**，
+    不再因个别项不可判定而整体塌缩为 None（C29-F1 修复：旧实现把显式 False
+    与「无信息」混成同一种不可判定，让单个无符号标题整段旁路了交叉校验）。
       True  = 标题标记为关闭（✅/⚠）
       False = 标题标记为未关闭（❌/⛔/✗/×）
       None  = 无该 G 段落 / 标题无状态符号 → 不可判定
@@ -474,7 +476,8 @@ def _verify_state_gate_semantics(run_dir, expect):
     vf = os.path.join(run_dir, "_VERIFY.md")
     txt = read(vf)
     if not txt:
-        return None, "_VERIFY.md 不存在（无第二来源可交叉校验）"
+        return ({g: None for g in expect},
+                "_VERIFY.md 不存在（无第二来源可交叉校验）")
 
     # 逐行找 `## G<n>` 段落标题，取标题行内**最后一个**状态符号作为该门禁状态
     # （标题形如「## G3 C1–C8 清单随产出交付 — ✅（语义调整登记）」，✅ 在破折号后）
@@ -497,15 +500,16 @@ def _verify_state_gate_semantics(run_dir, expect):
         else:
             state[gate] = None
 
-    if not state:
-        return None, "_VERIFY.md 无 `## G<n>` 结构化段落（无法取证状态）"
-
     out = {}
     for g in expect:
         out[g] = state.get(g)          # 缺失 → None（不可判定）
     undecidable = [g for g, v in out.items() if v is None]
+    if not state:
+        return out, "_VERIFY.md 无 `## G<n>` 结构化段落（全部不可判定）"
     if undecidable:
-        return None, ("_VERIFY.md 中 %s 无结构化状态标记（不可判定，不计为印证）"
+        # C29-F1：不可判定项单列说明，但**必须返回已取到的显式 False**；
+        # 调用方据此先判红，不再把 False 与无信息一起吞成「不可判定」。
+        return out, ("_VERIFY.md 中 %s 无结构化状态标记（不可判定，不计为印证）"
                       % undecidable)
     return out, "从 _VERIFY.md 段落标题取到 %d 项门禁状态" % len(out)
 
@@ -576,21 +580,22 @@ def check_gates(exp, task_text, run_dir, files, a):
                 # L-3 交叉校验：state 说了「关了」，独立来源也得认
                 v_ok, v_info = _verify_state_gate_semantics(run_dir, a["expect"])
                 if not missing:
-                    if v_ok is None:
-                        # 无第二来源 → 无法交叉校验。这是**能力缺口**不是通过：
-                        # fail-closed 会把真实归档判红（部分归档本无 _VERIFY.md），
-                        # 故登记为 INFO 而非 FAIL，但绝不谎称「已交叉校验」。
-                        return True, ("state.json 门禁全关（别名精确读取）"
-                                      "｜⚠ 无第二来源可交叉校验：%s" % v_info)
-                    # 交叉校验：state 说「关了」，汇编标题也得说「关」。
-                    # 只要有一个 G 的标题标记为未关闭（False）即判红。
+                    # C29-F1：先查显式 False（❌/⛔/✗/×）。即使同时存在不可判定项
+                    # 也必须先判红——旧实现在任一 None 时整体塌缩为 None 并直接
+                    # 返回 True+INFO，导致「G4 无符号 + G3 ❌」被整段旁路（假绿）。
                     disagree = [g for g, ok in v_ok.items() if ok is False]
                     if disagree:
                         return False, (f"state.json 称门禁已关，但 _VERIFY.md 标题标记为未关闭 "
                                        f"{disagree}（两份载体分歧 → 至少一份不可信，判红；"
                                        "若汇编如实记录了未关闭，应改 state 而非改汇编）")
-                    # C27：只呈现保留意见，判定不变（零漂移）。标题 ✅ 不等于
-                    # 正文没有附条件——让读者能同时看到那句条件，不再被标题误导。
+                    # 不可判定项单列 INFO：能力缺口不是通过，也**不谎称已交叉校验**。
+                    # 仅在无显式 False 时走到这里；措辞用「未交叉校验」明示缺口。
+                    undecidable = [g for g, ok in v_ok.items() if ok is None]
+                    if undecidable:
+                        return True, ("state.json 门禁全关（别名精确读取）"
+                                      "｜ⓘ 未交叉校验：%s 无结构化状态标记（不可判定，"
+                                      "不计为印证；%s）" % (undecidable, v_info))
+                    # 全部 True：真交叉校验一致。C27 只呈现保留意见，判定不变（零漂移）。
                     reservations = _reserved_opinions(run_dir, a["expect"], v_ok)
                     suffix = ("｜⚠ " + "；".join(reservations)) if reservations else ""
                     return True, "state.json 门禁全关 + _VERIFY.md 标题标记一致" + suffix

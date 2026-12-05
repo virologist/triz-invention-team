@@ -75,20 +75,42 @@ def check_t2(max_days=31, max_versions=10):
     except ValueError:
         return False, f"登记表日期格式异常：{last}", []
     gap = (datetime.datetime.now() - d0).days
-    # CHANGELOG 版本节计数（## [x.y.z] 形态）
-    nver = 0
+    # C29-F5：docstring 声明「**本自然月**版本迭代 ≥10」，旧实现却数 CHANGELOG
+    # 历史累计版本节（当前 29 个）→ 恒真，T2 退化为常亮噪声。改为从
+    # `## [x.y.z] - YYYY-MM-DD` 标题解析日期，只统计当前自然月的版本节。
+    # 日期无法解析的节一律不计入窗口；若整份 CHANGELOG 无任何可解析日期，
+    # 则降级为「仅按 gap 判」并显式标注，绝不用累计值冒充窗口值。
+    today = datetime.datetime.now()
+    nver_month = 0
+    nver_dated = 0
+    nver_undated = 0
     if os.path.isfile(CHANGELOG):
-        nver = len(re.findall(r"^## \[[0-9]", open(CHANGELOG, encoding="utf-8").read(), re.M))
-    # C27 · 审计A-5 根治：原 `triggered = gap > max_days` 完全不用 nver，
-    # 而 docstring/签名声明「本自然月版本迭代 ≥10 也触发」——判据空转。
-    # 注意 nver 是 CHANGELOG 累计版本节，不是「本自然月」；此处按保守口径
-    # 仅作总版本数阈值（语义偏差如实登记，不做日期解析猜测）。
-    triggered = (gap > max_days) or (nver >= max_versions)
+        for line in open(CHANGELOG, encoding="utf-8"):
+            m = re.match(r"^##\s*\[[0-9][^\]]*\]\s*-\s*(\d{4}-\d{2}-\d{2})", line)
+            if not m:
+                continue
+            try:
+                dt = datetime.datetime.strptime(m.group(1), "%Y-%m-%d")
+            except ValueError:
+                nver_undated += 1
+                continue
+            nver_dated += 1
+            if dt.year == today.year and dt.month == today.month:
+                nver_month += 1
+    if nver_dated == 0:
+        # 降级：无任何可解析日期 → 仅按 gap 判，版本迭代维度显式标「未核验」。
+        triggered = gap > max_days
+        reasons = ([f"gap={gap}d"] if triggered else [])
+        detail = (f"距上次诊断登记 {gap} 天（阈值 {max_days}）；"
+                  f"CHANGELOG 无可解析日期版本节，版本迭代维度未核验（降级仅按 gap 判）")
+        return triggered, detail, reasons
+    triggered = (gap > max_days) or (nver_month >= max_versions)
     reasons = ([f"gap={gap}d"] if gap > max_days else [])
-    if nver >= max_versions:
-        reasons.append(f"versions={nver}>={max_versions}")
+    if nver_month >= max_versions:
+        reasons.append(f"versions_this_month={nver_month}>={max_versions}")
     detail = (f"距上次诊断登记 {gap} 天（阈值 {max_days}），"
-              f"CHANGELOG 版本节 {nver} 个（阈值 {max_versions}）")
+              f"本自然月版本迭代 {nver_month} 个（阈值 {max_versions}；"
+              f"可解析日期版本节 {nver_dated} 个，无日期/不可解析 {nver_undated} 个不计入）")
     return triggered, detail, reasons
 
 

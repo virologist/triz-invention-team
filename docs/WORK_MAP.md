@@ -78,6 +78,6 @@
 
 ## 五、明确不改造（保留有效设计）
 
-6 阶段 SOP、4 Workflow 与串行查新约束、三档置信度路由、JSON Schema 双向契约、
-preflight 15 项、三用例回归 + 变异测试、failure 索引、U2 两级门禁、
+7 阶段 SOP（含 Phase 5.5）、4 Workflow 与串行查新约束、三档置信度路由、JSON Schema 双向契约、
+preflight 15 项、四用例回归（含 d-01）+ 变异测试、failure 索引、U2 两级门禁、
 诊断登记表 48h 回检 /「评估后不实施」机制、宿主门禁安装器 `install_gate_hooks.py`。

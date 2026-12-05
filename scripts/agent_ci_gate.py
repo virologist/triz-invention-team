@@ -599,9 +599,16 @@ def main():
         "pass_rate": pass_rate,
         "files": file_reports,
     }
-    with open(report_path, "w", encoding="utf-8") as f:
-        json.dump(summary, f, ensure_ascii=False, indent=2)
-    print(f"  报告: {report_path}")
+    # C29-F3：报告落盘是**派生动作**，不能拖垮已算出的校验结论。
+    # 只读安装 / 受限 CI / 磁盘满下 open 抛 OSError；summary 不可序列化抛
+    # TypeError——两者都只告警，RC 仍由 grand_failed 决定（见下方 strict 判定）。
+    try:
+        with open(report_path, "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False, indent=2)
+        print(f"  报告: {report_path}")
+    except (OSError, TypeError) as exc:  # noqa —— L-4 降级方向【降级告警·显式】：报告写失败不改变门禁结论。
+        print(f"  ⚠️ 报告未写入（{type(exc).__name__}: {exc}）——校验结论不受影响，"
+              f"仅派生产物缺失")
 
     if args.strict and grand_failed > 0:
         return 1

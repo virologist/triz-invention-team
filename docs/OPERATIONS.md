@@ -67,7 +67,7 @@
 | `scripts/self_gate.py` | **判别力门禁唯一汇总入口**（清单见 `GATES`；含真实基线越界复核 + 宿主接入自检） | pre-commit hook + release-sync gate 自动（S-E62） |
 | `scripts/install_gate_hooks.py` | **宿主门禁接入安装器**（`--verify` / `--install` / `--self-test`，幂等 + 漂移检测 + **宿主缺陷修复块**注入与回归检出：zsh PIPESTATUS 兼容 + SCRIPT_RC 退出码透传 + `--all` 环境跳过 batch 语义） | **每次换机 / 新 clone 后首次部署必跑**（S-E70/S-E76/S-E79/S-E80） |
 | `scripts/harness.py` | **统一工作入口**（`map` 工作地图 / `verify` 阶段验收+证据 / `feedback` 反馈闭环 / `--self-test`） | 每阶段 VERIFY + 交付前；工作地图见 `docs/WORK_MAP.md` |
-| `scripts/version_consistency.py` | **版本号一致性门禁**（**5 个版本位**必须相等，含 description 内嵌 `(vX.Y.Z)`；缺字段/文件缺失 fail loud） | 每次 bump 版本后 + self_gate 自动（S-E73/S-E78） |
+| `scripts/version_consistency.py` | **版本号一致性门禁**（当前 **7 个版本位**必须相等：4 固定 version 字段 + 3 处 description 内嵌 `(vX.Y.Z)`，下限 5；缺字段/文件缺失 fail loud） | 每次 bump 版本后 + self_gate 自动（S-E73/S-E78） |
 | `scripts/diagnosis_trigger.py` | 诊断触发器 T1/T2/T3 机械判定（preflight 第9项自动调用） | 每次建队前（preflight 内自动） |
 | `scripts/evolution_log.py` | 自进化台账唯一写入口（append/backfill/verify/tail/self-test） | 每次批次收口（C5 登记收敛） |
 
@@ -76,7 +76,7 @@
 > 「不是 `os.path` 的 drop-in」，改形态会引入路径语义与性能变化，风险 > 整洁度收益。
 > 约定：**新增或修改代码时沿用所在文件既有风格**，不为统一而跨文件改形态。
 > 文本模式 `open` 一律显式带 `encoding="utf-8"`（PEP 686：当前 Python 3.13 仍依赖 locale；
-> 本仓 24 脚本已全覆盖，见 `version_consistency` 同批检查）。
+> 本仓脚本数已全覆盖（当前 25 个，以 `self_gate.py:GATES` / 磁盘为准）。
 
 > **判别力门禁的唯一真源 = `scripts/self_gate.py`**（CYCLE-1 第5轮 · S-E62/S-E66/S-E67/S-E68）。
 > 该入口的 `GATES` 清单定义全部脚本自测 + 真实基线越界复核；**具体项数以脚本输出为准，

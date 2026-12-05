@@ -81,7 +81,7 @@ GATES = [
     ("统一工作入口", "harness.py", ["--self-test"],
      "阶段验收不假绿 + 门禁真值 + 反馈护栏 + 元判别力"),
     ("版本号一致性", "version_consistency.py", ["--self-test"],
-     "5 个版本位必须相等（含描述内嵌版本号；历史漂移 2.10.0 vs 2.11.2 的根因护栏）"),
+     "当前 7 个版本位必须相等（4 固定位 + 3 描述位，下限 5；历史漂移 2.10.0 vs 2.11.2 的根因护栏）"),
 ]
 
 # 真实基线扫描（对已入库产出做 fail-closed 越界复核）——
@@ -185,19 +185,47 @@ def _is_selftest_argv(argv):
     return bool(argv) and argv[0] in SELFTEST_ARGV_FORMS
 
 
+def _declares_selftest_argv(path):
+    """AST 判据：脚本是否**真的注册**了自测入口（argparse 实参为常量）。
+
+    C29-F2 修复：旧实现用 `--help` 全文子串匹配（`"self-test" in text`），
+    只要任意脚本的 description/help 文字里提到 self-test 字面即被误判为
+    「有自测入口」→ 双向差集报「漏挂」→ 假红。这与 harness.entry_capabilities()
+    已采用的 AST 判据不是同一可靠级别。改为只认两种真实注册：
+      - ap.add_argument("--self-test", ...)   （选项形态）
+      - sub.add_parser("self-test")           （子命令形态，state_store/evolution_log）
+    AST 看的是「常量实参等于入口字面」，与源码注释/帮助文本里提到多少无关。
+    语法解析失败 → 返回 False（判红方向安全：解析不了就当没有入口）。
+    """
+    import ast
+    try:
+        with open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), filename=path)
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        if not node.args or not isinstance(node.args[0], ast.Constant):
+            continue
+        if node.args[0].value not in SELFTEST_ARGV_FORMS:
+            continue
+        if node.func.attr in ("add_argument", "add_parser"):
+            return True
+    return False
+
+
 def discover_selftest_scripts():
     """机械发现**所有**接受自测入口的脚本（用于双向差集·发现侧）。
 
     S-E69（第5轮 C4 再诊断实测）：原 --self-test 只校验「清单里的脚本存在」
     （单向），实测注入一个带 --self-test 的新脚本 `__canary_gate.py` 后，
     self_gate --self-test 仍 RC=0、输出完全不提 canary → **漏挂不会被发现**。
-    这与第4轮 S-E54 的「契约手抄无机械校验」同型，解法同为双向差集。
-    注：以 `--help` 输出是否含自测入口作为判据（不 import、不执行主流程）。
+    解法为双向差集；发现侧判据 C29-F2 起改为 AST 真注册判定（见上）。
 
-    v2.19.0（D9）：判据此前只看 `--self-test`（双横线），**漏掉子命令形态**
-    `self-test`（单横线）——`state_store.py` 用的是子命令形态，因此既不在
-    discovered 集合、也不在清单收录集合里，**双向差集恒为空 → 漏挂不可见**。
-    修法：判据同时接受两种形态（D16 起由 SELFTEST_ARGV_FORMS 单点定义）。
+    v2.19.0（D9）：判据此前只看 `--self-test`（双横线），漏掉子命令形态
+    `self-test`（单横线）；两种形态现由 SELFTEST_ARGV_FORMS 单点定义，
+    AST 同时接受 add_argument / add_parser 两种注册 API。
     """
     import glob
     found = set()
@@ -205,11 +233,7 @@ def discover_selftest_scripts():
         name = os.path.basename(path)
         if name == os.path.basename(__file__):
             continue  # 自身是汇总入口，不是被汇总的门禁
-        p = subprocess.run([sys.executable, path, "--help"],
-                           capture_output=True, text=True)
-        text = p.stdout + p.stderr
-        # 双形态判据来自唯一真源 SELFTEST_ARGV_FORMS（不在此硬编码字面）
-        if any(f in text for f in SELFTEST_ARGV_FORMS):
+        if _declares_selftest_argv(path):
             found.add(name)
     return found
 
@@ -288,6 +312,33 @@ def self_test():
     for ln in _lines:
         print("  " + ln)
     fails.extend(_fails)
+
+    # 1c) 发现侧判据判别力（C29-F2）：真实注册判绿、文档提及判红。
+    #     直接测判据执行点 _declares_selftest_argv，临时文件放 tempdir 不污染真源。
+    import tempfile as _tf
+    print("\n  ── 发现侧判据判别力（AST 真注册，C29-F2）──")
+    with _tf.TemporaryDirectory() as _td:
+        true_reg = os.path.join(_td, "true_reg.py")
+        with open(true_reg, "w", encoding="utf-8") as fh:
+            fh.write("import argparse\nap = argparse.ArgumentParser()\n"
+                     "ap.add_argument('--self-test', action='store_true')\n")
+        pos_ok = _declares_selftest_argv(true_reg)
+        print("  %s 真注册 add_argument('--self-test') → 判有入口"
+              % ("✅" if pos_ok else "❌"))
+        if not pos_ok:
+            fails.append("发现侧正向：真注册未判有入口")
+
+        doc_only = os.path.join(_td, "doc_only.py")
+        with open(doc_only, "w", encoding="utf-8") as fh:
+            fh.write("#!/usr/bin/env python3\nimport argparse\n"
+                     "ap = argparse.ArgumentParser(description='说明里提及 self-test 字样')\n"
+                     "ap.add_argument('--foo', help='self-test 在这个帮助文本里出现')\n"
+                     "ap.parse_args()\n")
+        neg_ok = not _declares_selftest_argv(doc_only)
+        print("  %s 仅帮助文本提及 self-test（无真注册）→ 判无入口（不误判漏挂）"
+              % ("✅" if neg_ok else "❌"))
+        if not neg_ok:
+            fails.append("发现侧反向：文档提及被误判为有入口")
 
     # 2) 基线目录必须存在（否则越界复核会恒为空集 → 形态 B）
     print("\n  ── 基线扫描目标非空 ──")

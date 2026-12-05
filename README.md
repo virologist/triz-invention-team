@@ -40,6 +40,9 @@ Team 型（多角色协作团队）
 ## 质量门禁
 
 ```bash
+python3 scripts/self_gate.py                               # 唯一汇总入口（无参 = 发布门禁）
+python3 scripts/self_gate.py --self-test                   # 门禁清单自身完整性 + 判别力 + 宿主接入自检
+python3 scripts/version_consistency.py                     # 版本号一致性（当前 7 位，下限 5）
 python3 scripts/agent_ci_gate.py --strict                  # 信封 schema 门禁
 python3 scripts/contract_enforce.py --self-test            # 契约自测（三源一致性 + 豁免双向断言）
 python3 scripts/state_store.py self-test                   # 门禁状态机（G1-G5 别名归一 + 回流重置）

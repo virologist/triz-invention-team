@@ -287,9 +287,15 @@ def cmd_resume(args):
         print(f"   ⚠ 二审条件未关闭 {len(open_conds)} 项：{open_conds}（进 Phase 5 前须兑现或登记待办）")
     print(f"   重试计数：{state.get('retry_counts') or '{}'}")
     print(f"   冲突记录：{len(state.get('conflicts', []))} 条")
+    # C29-F9：history 由外部/手工编辑写入时可能畸形（缺 ts / note 非字符串 /
+    # 末项非 dict）。旧实现直接 hist[-1]['ts'] / ['note'][:60] → KeyError/TypeError
+    # 裸栈崩溃。改为防御取值，缺失字段显示占位符，不中断断点续接。
     hist = state.get("history", [])
-    if hist:
-        print(f"   最近轨迹：{hist[-1]['ts']} — {hist[-1]['note'][:60]}")
+    last = hist[-1] if isinstance(hist, list) and hist and isinstance(hist[-1], dict) else {}
+    if last:
+        ts_txt = str(last.get("ts") or "未知")
+        note_txt = str(last.get("note") or "")[:60]
+        print(f"   最近轨迹：{ts_txt} — {note_txt}")
     return 1 if blocked else 0
 
 
@@ -404,6 +410,24 @@ def cmd_self_test(args):
             print(f"     探针异常: {type(e).__name__}: {e}")
         print(f"  {'✅' if scalar_ok else '❌'} verdicts 标量形态兼容（resume 不崩溃）")
         ok &= scalar_ok
+        # 8) C29-F9：畸形 history（缺 ts / note 非字符串 / 末项非 dict）→ resume 不崩溃
+        malformed_ok = True
+        for bad_hist in ([{"note": "缺 ts 字段"}],
+                         [{"ts": 12345, "note": None}],
+                         ["not-a-dict"], []):
+            try:
+                st, _ = load_state(td)
+                st["history"] = bad_hist
+                with open(state_path(td), "w", encoding="utf-8") as f:
+                    json.dump(st, f, ensure_ascii=False, indent=2)
+                r = subprocess_run([sys.executable, os.path.abspath(__file__),
+                                    "resume", "--run-dir", td])
+                malformed_ok = malformed_ok and (r == 0)
+            except Exception as e:  # noqa: BLE001 —— 探针内部异常即判失败，不得掩盖
+                malformed_ok = False
+                print(f"     探针异常: {type(e).__name__}: {e}")
+        print(f"  {'✅' if malformed_ok else '❌'} 畸形 history 兼容（resume 不崩溃）")
+        ok &= malformed_ok
     print("self-test ✅" if ok else "self-test ❌")
     return 0 if ok else 1
 

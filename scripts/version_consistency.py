@@ -20,12 +20,15 @@ version_consistency.py — 版本号一致性门禁（新增，2026-11-11；第8
     说明「版本号」不止存在于 version 字段，还内嵌在描述文字里。
     现增加第 5 个检查位：**描述文字内嵌版本号**，一并纳入一致性判定。
 
-检查对象（5 个版本位，全部必须相等）：
+检查对象（当前 7 位必须相等：4 个固定 version 字段 + 3 个清单描述内嵌版本号；
+下限 5 位 = MIN_VERSION_SITES，防「删光描述位退回 4 位」绕过）：
   1. .codebuddy-plugin/plugin.json          → .version
   2. .codebuddy-plugin/marketplace.json     → .plugins[0].version
   3. .claude-plugin/marketplace.json        → .metadata.version
   4. .claude-plugin/marketplace.json        → .plugins[0].version
-  5. .claude-plugin/marketplace.json        → .metadata.description 内嵌 (vX.Y.Z)
+  5. .codebuddy-plugin/plugin.json          → .description 内嵌 (vX.Y.Z)
+  6. .codebuddy-plugin/marketplace.json     → .plugins[0].description 内嵌 (vX.Y.Z)
+  7. .claude-plugin/marketplace.json        → .metadata.description 内嵌 (vX.Y.Z)
 
   C11 补修轮（2026-11-15）实测护栏可静默绕过：
     描述位是「正则命中才追加」，若把 description 里的 (vX.Y.Z) **直接删掉**，
@@ -51,7 +54,10 @@ PKG = os.path.dirname(HERE)
 # 描述文字里内嵌版本号的匹配形态：(v2.13.0) / v2.13.0 / for CN invention patents v2.13
 # C27 · 审计A-6：原正则只认三段式，v2.17 / v2.10 这类两段号永远不可见，
 # 导致仓库 description 停留 v2.17 而门禁宣称 5 位一致。放宽为两段或三段。
-_DESC_VER_RE = re.compile(r"\bv(\d+\.\d+(?:\.\d+)?)\b")
+# C29-F6：`\b` 在 Python re 下把汉字视作 word 字符，中文紧邻时边界失效
+# （'版本v2.21.1发布'→[]，'v2.21.1版'→['2.21'] 三段截断）。改为显式
+# ASCII 字符类边界：左侧不得是字母/数字/点，右侧不得是数字/点。
+_DESC_VER_RE = re.compile(r"(?<![0-9A-Za-z.])v(\d+\.\d+(?:\.\d+)?)(?![0-9.])")
 
 # 固定 version 字段位（collect_versions 的真源表；提升为模块级只为了让位数下限
 # 由表长派生，取值顺序与内容逐字未变）。文件缺失时仍会追加一条带 error 的记录，
@@ -155,7 +161,7 @@ def check(root=None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="版本号一致性门禁（5 个版本位必须相等）")
+    ap = argparse.ArgumentParser(description="版本号一致性门禁（当前 7 位必须相等，下限 5 位）")
     ap.add_argument("--root", default="", help="包根目录（默认脚本所在包）")
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     ap.add_argument("--self-test", action="store_true",
@@ -234,6 +240,27 @@ def self_test(root=None):
               % ("✅" if ok0 else "❌", distinct, n_missing, len(sites)))
         if not ok0:
             fails.append("基线不一致")
+
+        # C29-F6 正向：中文紧邻三段号必须完整命中（旧 `\b` 边界在这里失效）
+        zh_cases = [
+            ("版本v2.21.1发布", ["2.21.1"]),
+            ("v2.21.1版 发明", ["2.21.1"]),
+            ("(v2.21.1) — x", ["2.21.1"]),
+        ]
+        for s, expected in zh_cases:
+            got = _DESC_VER_RE.findall(s)
+            passed = (got == expected)
+            print("  %s 中文紧邻三段号 %r → %s（期望 %s）"
+                  % ("✅" if passed else "❌", s, got, expected))
+            if not passed:
+                fails.append("中文紧邻版本号漏检:%s" % s)
+        # C29-F6 反向：非版本号形态不得误命中（防止放宽边界过度）
+        for s in ("cv2.21.1", "v2.21.1.5"):
+            passed = (_DESC_VER_RE.findall(s) == [])
+            print("  %s 非独立版本形态 %r → %s（期望 []）"
+                  % ("✅" if passed else "❌", s, _DESC_VER_RE.findall(s)))
+            if not passed:
+                fails.append("版本号边界过宽:%s" % s)
 
         # 变异4（2026-11-11 v2.13.0 bump 实测暴露）：描述文字内嵌版本号落后
         #   → 必须检出。这是**真实漏改**：4 个 version 字段全对，

@@ -166,6 +166,15 @@ def meter_run(run_dir, ledger=False, conservative=False, global_budget=120_000):
             "metered_at": datetime.datetime.now().isoformat(timespec="seconds"),
         })
 
+    # C29-F4：glob 命中但无一行可计量 → 不能报「0 tokens / RC=0」（幽灵计量）。
+    # 这类「零覆盖」必须 fail loud，且列出被跳过的文件名便于诊断。
+    if files and not rows:
+        skipped = ", ".join(os.path.basename(f) for f in files)
+        print("❌ 命中 %d 个文件但零行可计量（文件名均不匹配 FILENAME_RE 的"
+              " task-id__member 形态）：%s" % (len(files), skipped))
+        print("   —— 计量不可判定，禁止按「0 tokens / 通过」上报；请检查产出文件名")
+        return 1
+
     print("-" * 92)
     ratio = total_tokens / global_budget if global_budget else 0
     print(f"合计产出估算 {total_tokens:,} tokens（占全局预算 {ratio*100:.0f}%，上限 {global_budget:,}）")

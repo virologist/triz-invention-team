@@ -676,6 +676,9 @@ def l3_gate_crosscheck_verdict(ref):
                         （若样本2 也判红，说明判据把「一致」也判成「分歧」，是另一种坏）
 
     两个样本合起来才证明判据**真在比对状态**，而不是恒红或恒绿。
+
+    C29-F1 第三样本（能红）：G3 ❌ 但 G4 标题无状态符号（不可判定）。
+    旧实现把「不可判定」整体塌缩，显式 ❌ 被旁路 → 假绿；修复后必须先判红。
     """
     # C27 · 样本入库：`outputs/` 被 .gitignore 排除，干净克隆/CI 上候选不存在
     # → 本求值器恒返 ERROR，三段式验证台误报不符。改读入库夹具
@@ -730,15 +733,27 @@ def l3_gate_crosscheck_verdict(ref):
             "## G5 格式合规 — ✅\n正文。\n"
         ) % sym
 
+    # C29-F1 第三样本：G3 ❌ + G4 无状态符号（标题去掉 ✅）。
+    def _verify_with_g4_undecidable():
+        return (
+            "# _VERIFY · L3 求值器样本 · G4 不可判定\n\n"
+            "## G1 三轮查新完成 — ✅\n正文。\n\n"
+            "## G2 三性裁决通过 — ✅\n正文。\n\n"
+            "## G3 C1–C8 清单随产出交付 — ❌ 未逐项确认\n正文。\n\n"
+            "## G4 缺口扫描已执行 — 无状态符号\n正文。\n\n"
+            "## G5 格式合规 — ✅\n正文。\n"
+        )
+
     disagreed = _run_with(_verify_with_g3("❌ 未逐项确认"))
     agreed = _run_with(_verify_with_g3("✅"))
-    if "ERROR" in (disagreed, agreed):
+    undecidable = _run_with(_verify_with_g4_undecidable())
+    if "ERROR" in (disagreed, agreed, undecidable):
         return "ERROR"
-    # 语义：分歧样本必须 FAIL（判红），一致样本必须 PASS（判绿）。
-    # 返回压缩形态供 --json；判定映射见 REG 表的 expected。
-    if disagreed == "FAIL" and agreed == "PASS":
-        return "CAUGHT"          # 两个方向都对 → 判据真在比对状态
-    if disagreed == "PASS":
+    # 语义：两个分歧样本（纯 ❌ 与 ❌+不可判定）必须 FAIL，一致样本必须 PASS。
+    # 第三样本是 C29-F1 的能红靶点：显式 ❌ 不得被无符号的 G4 旁路。
+    if disagreed == "FAIL" and undecidable == "FAIL" and agreed == "PASS":
+        return "CAUGHT"          # 三个方向都对 → 判据真在比对状态
+    if disagreed == "PASS" or undecidable == "PASS":
         return "MISSED"          # 分歧没抓到 → 假绿，判据失效
     return "OVERSTRICT"          # 一致也判红 → 一刀切，判据不可用
 
