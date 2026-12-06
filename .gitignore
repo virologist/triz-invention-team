@@ -30,3 +30,9 @@ outputs/
 # 阶段验收指纹（harness.py verify 生成，运行时状态，不入库）
 # 入库会导致「内容变化后重新验证」在全团队共享同一份基线 → 假绿
 .harness/
+
+# 平台 tool 签名回执 / 失败日志（宿主自动生成 receipts/receipts.jsonl，
+# signed:false / "signing initialization failed: key file not found"），非本仓产物、
+# 平台可能重写。与 .pytest_cache/ / .harness/ 同为运行时噪声，不入库；
+# 未忽略会被 preflight 第 11 项（git 权威集合取顶层项）判为 README 缺项而误红。
+receipts/

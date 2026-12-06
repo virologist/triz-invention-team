@@ -71,6 +71,33 @@ CASE_TARGET_MEMBER = {
 }
 
 
+def check_case_tables_keyset(level=None, baseline=None, target=None):
+    """三表键集双向相等护栏（C30-F2）：防未来手工加表项漂移。
+
+    CASE_LEVEL / CASE_BASELINE / CASE_TARGET_MEMBER 三张表必须键集完全相同：
+    任一表多键（A−B≠∅）或少键（B−A≠∅）都会让 --level 遍历/基线解析错位
+    （典型事故：CASE_TARGET_MEMBER 多了个键 → 自测 `CASE_BASELINE[case_id]` KeyError）。
+    返回 (ok, detail)。三参数可选注入，供变异负例在不改真表的情况下证明判红。
+    """
+    lv = CASE_LEVEL if level is None else level
+    bs = CASE_BASELINE if baseline is None else baseline
+    tg = CASE_TARGET_MEMBER if target is None else target
+    names = ("CASE_LEVEL", "CASE_BASELINE", "CASE_TARGET_MEMBER")
+    tables = (lv, bs, tg)
+    problems = []
+    for i in range(len(tables)):
+        for j in range(i + 1, len(tables)):
+            a_only = set(tables[i]) - set(tables[j])
+            b_only = set(tables[j]) - set(tables[i])
+            if a_only or b_only:
+                problems.append("%s vs %s：仅前者=%s 仅后者=%s"
+                                % (names[i], names[j], sorted(a_only), sorted(b_only)))
+    ok = not problems
+    detail = ("三表键集双向相等（%d 键：%s）" % (len(lv), sorted(lv))) if ok \
+        else "；".join(problems)
+    return ok, detail
+
+
 def evaluate_case(case_id, run_dir):
     """调 run_regression.py 断言引擎，返回 (score 0-1, detail, report)。
 
@@ -208,10 +235,37 @@ def _self_test():
 
     print("🧪 triz_benchmark 判别力自测\n")
 
+    # ── 0. 三表键集双向相等护栏（C30-F2，最先验，漂移则后续映射不可信）──
+    print("  ── 三表键集双向相等（CASE_LEVEL/CASE_BASELINE/CASE_TARGET_MEMBER）──")
+    ks_ok, ks_detail = check_case_tables_keyset()
+    chk("三表键集双向相等", ks_ok, True)
+    if ks_detail:
+        print("     " + ks_detail)
+    # 变异负例：tempfile 内构造「多了错误键」的第三表，证明护栏真能判红（防假绿）
+    import tempfile as _tf
+    import json as _json
+    with _tf.TemporaryDirectory() as _td:
+        _mut = dict(CASE_TARGET_MEMBER)
+        _mut["workflow-X-99"] = "full-team"   # 手工误加的错误键
+        _mp = os.path.join(_td, "mutant_tables.json")
+        with open(_mp, "w", encoding="utf-8") as _fh:
+            _json.dump(_mut, _fh)
+        with open(_mp, encoding="utf-8") as _fh:
+            _mut_loaded = _json.load(_fh)
+        _mut_ok, _mut_detail = check_case_tables_keyset(target=_mut_loaded)
+        chk("变异：第三表加错键 → 判红", _mut_ok, False)
+        if _mut_detail:
+            print("     " + _mut_detail)
+
     # ── 1. 用例 → 基线目录映射（目标成员必须与基线目录匹配）──
     print("  ── 用例→基线映射（目标成员必须在场）──")
     for case_id, target in CASE_TARGET_MEMBER.items():
-        d = os.path.join(PKG, CASE_BASELINE[case_id])
+        # 键集漂移时（如变异负例加了错误键）不得 KeyError 崩溃，要干净判红
+        _base = CASE_BASELINE.get(case_id)
+        if not _base:
+            chk("%s 基线目录存在（键集漂移）" % case_id, False, True)
+            continue
+        d = os.path.join(PKG, _base)
         if target == "full-team":
             present = os.path.isdir(d)
         else:

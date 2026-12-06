@@ -82,7 +82,65 @@ GATES = [
      "阶段验收不假绿 + 门禁真值 + 反馈护栏 + 元判别力"),
     ("版本号一致性", "version_consistency.py", ["--self-test"],
      "当前 7 个版本位必须相等（4 固定位 + 3 描述位，下限 5；历史漂移 2.10.0 vs 2.11.2 的根因护栏）"),
+    # C30-F3（最高优先级）：31 项回归判据首次接入发布链。
+    # 脚本在 tests/ 下（非 scripts/），--ref 基线由 resolve_judges_baseline()
+    # 可移植物化，绝不硬编码 /private/tmp / /tmp/triz-v2170 等机内路径。
+    ("31 项回归判据", "tests/test_regression_judges.py", ["--stage", "all", "--ref", "@BASELINE@"],
+     "D15-a 31 项判据 pre/post 全跑（旧版错判暴露 + 新版归正 + 真违规仍红）；"
+     "基线由 TRIZ_GATE_BASELINE_ROOT 或 git archive v2.17.0 可移植物化"),
 ]
+
+# 31 项判据 --ref 基线的可移植解析：环境变量优先，否则从 git tag 物化到 tempdir。
+_JUDGES_BASELINE_TAG = "v2.17.0"
+_judges_baseline_tmp = None  # 进程内缓存，main_gates 结束时清理
+
+
+def resolve_judges_baseline():
+    """返回 31 项判据 --ref 的可移植基线包根；失败返回 None（门禁判红不静默跳过）。
+
+    优先级：
+      1) TRIZ_GATE_BASELINE_ROOT 显式指定且含 scripts/run_regression.py → 直接用；
+      2) git archive <tag> 解到 tempfile 目录（无 /tmp 硬编码，随机器可移植）。
+    """
+    global _judges_baseline_tmp
+    env = os.environ.get("TRIZ_GATE_BASELINE_ROOT")
+    if env and os.path.isfile(os.path.join(env, "scripts", "run_regression.py")):
+        return env
+    import tempfile
+    import tarfile
+    import io as _io
+    try:
+        p = subprocess.run(["git", "-C", PKG, "archive", _JUDGES_BASELINE_TAG],
+                           capture_output=True, timeout=60)
+        if p.returncode != 0 or not p.stdout:
+            return None
+        td = tempfile.mkdtemp(prefix="triz-gate-baseline-")
+        with tarfile.open(fileobj=_io.BytesIO(p.stdout), mode="r:") as tf:
+            tf.extractall(td)
+        if not os.path.isfile(os.path.join(td, "scripts", "run_regression.py")):
+            import shutil
+            shutil.rmtree(td, ignore_errors=True)
+            return None
+        _judges_baseline_tmp = td
+        return td
+    except Exception:  # noqa: BLE001 —— 门禁必须 fail loud
+        return None
+
+
+def cleanup_judges_baseline():
+    global _judges_baseline_tmp
+    if _judges_baseline_tmp:
+        import shutil
+        shutil.rmtree(_judges_baseline_tmp, ignore_errors=True)
+        _judges_baseline_tmp = None
+
+
+def gate_script_path(script):
+    """scripts/ 下的脚本按 HERE 解析；tests/ 等包内路径按 PKG 解析。"""
+    p = os.path.join(HERE, script)
+    if os.path.isfile(p):
+        return p
+    return os.path.join(PKG, script)
 
 # 真实基线扫描（对已入库产出做 fail-closed 越界复核）——
 # 这一项是 S-E62 的核心：让 boundary_guard 从「只有 --self-test」变成
@@ -103,18 +161,49 @@ def baseline_dirs():
 
 def run_gate(script, argv):
     """跑单项门禁，返回 (rc, 输出末 5 行)。"""
-    path = os.path.join(HERE, script)
+    path = gate_script_path(script)
     if not os.path.isfile(path):
         return 2, ["脚本不存在：%s" % path]
+    real_argv = list(argv)
+    # C30-F3：@BASELINE@ → 可移植物化的旧版基线；物化失败必须判红（不静默跳过）。
+    if "@BASELINE@" in real_argv:
+        ref = resolve_judges_baseline()
+        if not ref:
+            return 1, ["31 项判据基线物化失败（TRIZ_GATE_BASELINE_ROOT 未设且 "
+                       "git archive %s 失败）→ fail loud，不静默跳过" % _JUDGES_BASELINE_TAG]
+        real_argv = [ref if a == "@BASELINE@" else a for a in real_argv]
     try:
-        p = subprocess.run([sys.executable, path] + list(argv),
-                           capture_output=True, text=True, cwd=PKG, timeout=120)
+        # 31 项判据实测 ~35s（pre+post 两阶段），180s 留足余量；其余门禁不受影响。
+        p = subprocess.run([sys.executable, path] + real_argv,
+                           capture_output=True, text=True, cwd=PKG, timeout=180)
     except subprocess.TimeoutExpired:
-        return 1, ["超时（120s）"]
+        return 1, ["超时（180s）"]
     except Exception as e:  # noqa: BLE001 —— 门禁必须 fail loud
         return 1, ["执行异常：%s" % e]
     lines = (p.stdout + p.stderr).strip().splitlines()
     return p.returncode, lines[-5:] if lines else ["(无输出)"]
+
+
+def main_judges_only():
+    """仅跑 31 项回归判据 gate（C30-F3(b)：供 release-sync 单列 gate 调用）。
+
+    与无参形态共用同一 GATES 条目与 run_gate 执行点，避免两处判据漂移；
+    只筛脚本名含 regression_judges 的条目，缺挂载即判红（防幽灵 gate）。
+    """
+    hits = [g for g in GATES if "regression_judges" in g[1]]
+    if not hits:
+        print("❌ GATES 未挂载 31 项回归判据（regression_judges）→ 判红")
+        return 1
+    rc_all = 0
+    for name, script, argv, _desc in hits:
+        rc, tail = run_gate(script, argv)
+        print("  %s %-24s %-36s RC=%d" %
+              ("✅" if rc == 0 else "❌", name, script, rc))
+        if rc != 0:
+            for line in tail:
+                print("       " + line)
+            rc_all = rc
+    return rc_all
 
 
 def main_gates(as_json=False):
@@ -285,7 +374,7 @@ def self_test():
     # 1) 清单里每个脚本必须真实存在且参数被接受
     print("  ── 清单完整性 ──")
     for name, script, argv, _ in GATES:
-        path = os.path.join(HERE, script)
+        path = gate_script_path(script)
         if not os.path.isfile(path):
             print("  ❌ %-30s 脚本不存在 %s" % (name, script))
             fails.append(name)
@@ -413,9 +502,13 @@ def main():
     ap.add_argument("--self-test", action="store_true",
                     help="校验门禁清单自身的完整性与判别力")
     ap.add_argument("--json", action="store_true", help="机器可读输出")
+    ap.add_argument("--judges-only", action="store_true",
+                    help="C30-F3：仅跑 31 项回归判据 gate（供 release-sync 单列门禁调用）")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
+    if args.judges_only:
+        return main_judges_only()
     return main_gates(args.json)
 
 

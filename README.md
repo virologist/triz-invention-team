@@ -31,10 +31,17 @@ Team 型（多角色协作团队）
 
 ## 附带技能
 
-4 个技能包：
+**3 个对外声明 skill + 1 个内部契约 skill（agent-protocol）**：对外声明口径与
+`.codebuddy-plugin/plugin.json` 的 `skills` 数组一致（3 项）。`agent-protocol` 是内部契约
+skill——由成员按路径直接引用（`skills/agent-protocol/`），不在 plugin.json 对外声明，
+故不计入对外声明数。
+
+对外声明的 3 个 skill：
 - `triz-matrix`：40发明原理全表、39工程参数、1521 交叉点矛盾矩阵、ARIZ概要
 - `patent-law`：中国专利法第 22.2 / 22.3 / 22.4 条（新颖性 / 创造性 / 实用性）
 - `claims-drafting`：权利要求撰写指南 + 交底书模板
+
+内部契约 skill（不对外声明，成员按路径引用）：
 - `agent-protocol`：`result_envelope` + `task_payload` 的 JSON Schema + CI gate
 
 ## 质量门禁

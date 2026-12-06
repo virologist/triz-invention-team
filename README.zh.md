@@ -1,4 +1,4 @@
-# TRIZ 通用发明专家团（2.22.0）
+# TRIZ 通用发明专家团（2.23.0）
 
 > **跨领域 TRIZ 发明团队**：从矛盾建模 → 三轮专利查新 → 模拟审查 → 交底书与申请文件撰写，**陪跑至中国发明专利申请草稿**。
 
@@ -14,7 +14,7 @@ v2.2 起把代理间契约形式化为 JSON Schema（`agent-protocol`），并�
 - **TRIZ 39×39 矛盾矩阵 + 40 发明原理**（含越表矛盾对的降级路径）
 - **三轮专利查新**（关键词 → 分类号 → 差异化验证），附 X / Y / A / R / P 威胁分级
 - **模拟审查 + 独立二审**：自动捕捉确认偏误
-- **专利组合策略**（核心 / 外围 / 替代路线）—— 加强保护范围
+- **专利组合策略**（核心 / 外围 / 替代路线）—— 加强保护范围；三线覆盖为**评审语义检查项（LLM/人判定，非机械门禁）**，由主理人结合检索与领域价值裁量，脚本不做机械门禁
 - **实施例参数范围设计**：每个数值范围配 ≥3 个实施例点位（端值×2 + 中间值×1），符合中国专利法第 26.3-26.4 条
 - **JSON Schema 契约 + CI gate 脚本**：扣除 legacy 后 100% 合规率
 - **跨平台插件格式**：双清单并列（`.claude-plugin/` + `.codebuddy-plugin/`）+ 双市场描述文件，同一仓库同时兼容 Claude Code、GitHub Copilot CLI 与 WorkBuddy
@@ -104,9 +104,17 @@ cp -R <克隆下来的仓库根> <你的agent插件目录>/triz-invention-team
 
 ## 🧠 附带技能
 
+**3 个对外声明 skill + 1 个内部契约 skill（agent-protocol）**：对外声明口径与
+`.codebuddy-plugin/plugin.json` 的 `skills` 数组一致（3 项）。`agent-protocol` 是内部契约
+skill——由成员按路径直接引用（`skills/agent-protocol/`），不在 plugin.json 对外声明，
+故不计入对外声明数。
+
+对外声明的 3 个 skill：
 - **`triz-matrix`**：39×39 矛盾矩阵、40 发明原理、ARIZ-85C
 - **`patent-law`**：中国专利法第 22.2 / 22.3 / 22.4 条（新颖性 / 创造性 / 实用性）
 - **`claims-drafting`**：权项撰写指南 + 交底书模板（中文发明专利）
+
+内部契约 skill（不对外声明，成员按路径引用）：
 - **`agent-protocol`**：`result_envelope` + `task_payload` 的 JSON Schema + CI gate
 
 ---
@@ -124,7 +132,7 @@ triz-invention-team/                          # ← 仓库根 = 插件本体（�
 │   ├── marketplace.json                      # WorkBuddy 市场描述
 │   └── plugin.json                           # WorkBuddy 插件清单（version）
 ├── agents/                                   # 10 个代理角色定义（Markdown）
-├── skills/                                   # 4 个技能包
+├── skills/                                   # 3 个对外声明 skill + 1 个内部契约 skill（agent-protocol）
 │   ├── triz-matrix/  patent-law/  claims-drafting/  agent-protocol/
 ├── scripts/                                  # 25 个脚本（CI gate + 门禁 + 工具链）
 ├── docs/                                     # architecture · OPERATIONS · diagnosis-protocol
@@ -202,4 +210,4 @@ Apache-2.0 — 见 [`LICENSE`](LICENSE)。专利授权明示，允许商用，�
 
 ---
 
-— 作者：TZUVet · 2.22.0 · 为中国发明专利工业化质量而建。
+— 作者：TZUVet · 2.23.0 · 为中国发明专利工业化质量而建。

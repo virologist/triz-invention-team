@@ -2,6 +2,25 @@
 
 All notable changes to the **TRIZ Invention Team** will be documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.23.0] - 2026-12-06 · C30 十六项裁决 + 八项工程根治 + 判据接链（基于 v2.22.0）
+
+> Minor 发布：F3 把 31 项回归判据首次接入发布链（GATES 22→23 + 宿主 gate 4→5），F7 新增 `--strict-info` 判据口径，F6 新增 forbidden_boundary 装配注入——三项均为行为/判据面扩展，按语义化版本取 minor。其余为规范化与健壮性修复。裁决与取证详见工作区 `outputs/C30_16项裁决报告.md`、`04-test/C30_八项裁决修复取证记录.md`、`04-test/C30_维持项独立复核报告.md`。
+
+### Added（判据接链 · 判别力扩展）
+- **F3【最高优先级】** 31 项回归判据首次接入发布链：`self_gate.py:GATES` 新增「31 项回归判据」项（22→23），`--ref` 用 `TRIZ_GATE_BASELINE_ROOT` 或 git archive v2.17.0 物化，消除 `/private/tmp` 机内硬编码；宿主 `release-sync.sh` 经生成器加第 5 项条件 gate（`--judges-only`，仅包内有 `test_regression_judges.py` 时跑，不误伤其余 4 包），dry-run 4→5。根治「判据存在≠判据生效」同型缺陷。
+- **F6** `scripts/assemble_spawn_prompt.py`（本包 shim 增量）：新增 `load_role_matrix()` 只读解析 architecture.md §二角色矩阵（口径同 contract_enforce 自测1b，不硬编码第二份映射）+ `inject_forbidden_boundary()`，覆盖 stdout 与 `--out` 两路径、幂等、未知成员拒绝；三角色段内容两两不同。联邦 core / vendor / VENDOR.json / schema required 全未动，哈希锁保持。
+- **F7（J1）** `run_regression.py` 新增 `--strict-info`：默认关闭保持向后兼容，开启后 INFO 断言计失败并返回非零 RC。
+
+### Fixed（规范化与健壮性）
+- **F1** skills 口径：README.md / README.zh.md 写明「3 个对外声明 skill + 1 个内部契约 skill（agent-protocol）」；plugin.json 保持 3 项（内部契约不对外声明）。
+- **F2** `triz_benchmark.py` 新增 `check_case_tables_keyset()`，三表键集双向相等断言 + tempfile 变异负例；错表项从旧版 KeyError 崩溃变为干净判红。
+- **F5（C2）** team-lead.md / README.zh.md 组合策略「硬性要求」改为「评审语义检查项（LLM/人判定，非机械门禁）」，保留「≥3 创意方向」数量底线。
+- **F8（J2）** `spawn_watchdog.py` 新增 `_landing_pattern()` 仅转义显式 `--task-id`（`glob.escape`），默认 `T-*` 保留；特殊字符误命中 1→0，自测加 4 条负例。
+- **F10** `.gitignore` 新增 `receipts/`（平台 tool 签名回执噪声，非本仓产物），解 preflight 第 11 项 README 结构图判据误判阻断。
+
+### 裁决（16 项：修 8 / 维持或暂缓 8）
+- 维持/暂缓 8 项经 tester 独立实跑复核 **4/4 裁决成立**（#5 hook fail-open 跨包暂缓 / #7 C3 二审非问题 / #8 W5 阶段0 语义 / #12 self_gate 执行点）；另 #9 Phase5.5、#11 管家凭据、#13 preflight 回归网、#14 L-3 独立对账按设计决策或架构级排期维持。
+
 ## [2.22.0] - 2026-12-05 · C29 系统性回顾 + 九项可靠性根治（基于 v2.21.1）
 
 > Minor 发布：F1/F2/F5/F6/F7/F9 改造了判据行为（判红/判绿口径、正则边界、AST 发现侧），按语义化版本取 minor。F3/F4/F8 为健壮性修复，文档口径同步零行为风险。

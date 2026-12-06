@@ -34,6 +34,18 @@ def _parse_iso(s):
     return datetime.datetime.fromisoformat(s)
 
 
+def _landing_pattern(run_dir, task_id, member):
+    """构造落盘匹配 glob（J2/C30）：仅对 task_id 做 glob.escape，默认 T-* 保留通配。
+
+    --task-id 是用户给定的字面量 ID（如 T-20261107-A0[1]），含 [ / * / ? 时若原样
+    拼入 glob 会改变匹配语义（误命中别的 task 的落盘文件）。用 glob.escape 把字面量
+    特殊字符转义为方括号字符类，同时保留默认 T-* 的通配能力（无 --task-id 时）。
+    """
+    tid = task_id if task_id else "T-*"
+    safe_tid = tid if not task_id else glob.escape(tid)
+    return os.path.join(run_dir, f"{safe_tid}__{member}.md")
+
+
 def _judge(elapsed_min, landed):
     """四态判定（抽为纯函数，供自测直接断言）。
 
@@ -100,6 +112,23 @@ def _self_test():
     except ValueError:
         chk("_parse_iso 非法抛错", "抛错", "抛错")
 
+    print("\n  ── J2/C30 glob.escape（特殊字符 task-id 防误匹配） ──")
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        # 真实落盘文件（合法 ID）
+        with open(os.path.join(td, "T-20261107-A01__contradiction-analyst.md"), "w") as f:
+            f.write("x")
+        # ① 默认无 task-id：T-* 通配符必须保留（命中 1）
+        p_default = _landing_pattern(td, None, "contradiction-analyst")
+        chk("默认 T-* 通配符保留", len(glob.glob(p_default)), 1)
+        # ② 正常精确 task-id：命中 1
+        p_normal = _landing_pattern(td, "T-20261107-A01", "contradiction-analyst")
+        chk("正常 task-id 精确命中", len(glob.glob(p_normal)), 1)
+        # ③ 恶意特殊字符 task-id T-20261107-A0[1]：转义后命中 0（旧版原样拼入会误命中 1）
+        p_special = _landing_pattern(td, "T-20261107-A0[1]", "contradiction-analyst")
+        chk("特殊字符 task-id 不误匹配（防过宽）", len(glob.glob(p_special)), 0)
+        chk("特殊字符被转义为 [[]", "[[]" in os.path.basename(p_special), True)
+
     if fails:
         print("\n❌ 自测失败 %d 项：%s" % (len(fails), fails))
         return 1
@@ -137,8 +166,9 @@ def main():
     now = datetime.datetime.now()
     elapsed_min = (now - spawned).total_seconds() / 60
 
-    # 落盘检测：T-*__<member>.md（可选限定 task_id），mtime 晚于 spawn 时刻才算新产出
-    pattern = os.path.join(args.run_dir, f"{args.task_id or 'T-*'}__{args.member}.md")
+    # 落盘检测：<task_id 或 T-*>__<member>.md，mtime 晚于 spawn 时刻才算新产出
+    # J2/C30：task_id 走 glob.escape，默认 T-* 保留通配（见 _landing_pattern）
+    pattern = _landing_pattern(args.run_dir, args.task_id, args.member)
     candidates = [p for p in glob.glob(pattern)
                   if datetime.datetime.fromtimestamp(os.path.getmtime(p)) > spawned]
 

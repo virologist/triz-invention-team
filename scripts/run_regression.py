@@ -18,7 +18,10 @@ run_regression.py — 回归测试集执行器（P2-9 · 2026-10-15 建立）
   python3 scripts/run_regression.py --case workflow-b-01 --dir tests/baselines
   python3 scripts/run_regression.py --case workflow-b-01 --dir <dir> --json
 
-退出码：0=全部断言通过（INFO 不影响）  1=存在 FAIL  2=用法/环境错误
+退出码：
+  - 默认：0=全部断言通过（INFO 不影响）  1=存在 FAIL  2=用法/环境错误
+  - --strict-info（J1 · C30）：INFO 断言（pass=None）也计为失败 → 非零 RC。
+    默认行为完全不变（向后兼容历史调用与入库基线）；仅在显式开启时收紧。
 """
 import argparse
 import datetime
@@ -953,7 +956,7 @@ def cmd_scaffold(case_id, out_dir, task_id_override=None):
     return 0
 
 
-def cmd_verify(case_id, run_dir, as_json, no_report_write=False):
+def cmd_verify(case_id, run_dir, as_json, no_report_write=False, strict_info=False):
     exp, task_text, _ = load_case(case_id)
     if exp is None:
         return 2
@@ -972,6 +975,11 @@ def cmd_verify(case_id, run_dir, as_json, no_report_write=False):
     fails = [r for r in results if r["pass"] is False]
     info = [r for r in results if r["pass"] is None]
     passes = [r for r in results if r["pass"] is True]
+    # J1（C30）：strict_info 开启后 INFO（pass=None）计入阻断项——
+    # 默认 blocking = fails（向后兼容）；strict_info 下 blocking = fails + info。
+    # 用独立 blocking 变量而非改写 fails，保留报告里 failed/info 的原始口径，
+    # 让「INFO 不计 failed 但影响 RC」这一语义可在 JSON 报告里自证。
+    blocking = fails + (info if strict_info else [])
 
     # CYCLE-1 · S-E58（报告可移植性）：此前 run_dir **原样写入报告**。
     # 调用方传相对路径时报告里就是相对路径（可移植 ✅），
@@ -992,7 +1000,10 @@ def cmd_verify(case_id, run_dir, as_json, no_report_write=False):
         "case_id": case_id, "run_dir": _run_dir_repr,
         "checked_at": datetime.datetime.now().isoformat(),
         "total": len(results), "passed": len(passes), "failed": len(fails), "info": len(info),
-        "results": results, "verdict": "PASS" if not fails else "FAIL",
+        # J1（C30）：verdict 与 RC 同源——strict_info 下 INFO 计入 verdict，
+        # 避免「verdict=PASS 但 RC≠0」的自相矛盾。默认 blocking==fails，口径不变。
+        "results": results, "verdict": "PASS" if not blocking else "FAIL",
+        "strict_info": strict_info,
     }
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -1012,7 +1023,7 @@ def cmd_verify(case_id, run_dir, as_json, no_report_write=False):
     if no_report_write:
         if not as_json:
             print(f"报告：未写入（--no-report-write，避免污染入库基线）")
-        return 0 if not fails else 1
+        return 0 if not blocking else 1
     rp = os.path.join(run_dir, f"regression_report__{case_id}.json")
     try:
         json.dump(report, open(rp, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
@@ -1020,7 +1031,7 @@ def cmd_verify(case_id, run_dir, as_json, no_report_write=False):
             print(f"报告: {os.path.relpath(rp, PKG)}")
     except Exception as e:  # noqa
         print(f"⚠️ 报告写入失败: {e}", file=sys.stderr)
-    return 0 if not fails else 1
+    return 0 if not blocking else 1
 
 
 def main():
@@ -1034,6 +1045,9 @@ def main():
     ap.add_argument("--json", action="store_true", help="机器可读输出")
     ap.add_argument("--no-report-write", action="store_true",
                     help="只读求值，不写回归报告（避免污染入库基线）")
+    ap.add_argument("--strict-info", action="store_true",
+                    help="J1（C30）：INFO 断言（pass=None）计为失败并返回非零 RC；"
+                         "默认关闭以保持向后兼容")
     args = ap.parse_args()
 
     if args.list:
@@ -1044,7 +1058,8 @@ def main():
     if args.scaffold:
         return cmd_scaffold(args.case, args.out, args.task_id)
     if args.dir:
-        return cmd_verify(args.case, args.dir, args.json, args.no_report_write)
+        return cmd_verify(args.case, args.dir, args.json, args.no_report_write,
+                          args.strict_info)
     ap.print_help()
     return 2
 

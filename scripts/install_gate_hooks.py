@@ -86,6 +86,20 @@ BLOCK_RELEASE_SYNC = """{begin}
       failed=$((failed+1))
     fi
   fi
+  # C30-F3：31 项回归判据单列 gate（仅当包内存在 tests/test_regression_judges.py）
+  # 用 --judges-only 仅跑该 gate，避免与 self_gate 汇总重复跑全部门禁。
+  if [[ -f "$dir/tests/test_regression_judges.py" ]]; then
+    ran=$((ran+1))
+    if python3 "$dir/scripts/self_gate.py" --judges-only >/tmp/.gate_judges.log 2>&1; then
+      echo "  ✅ gate: regression_judges 31 项回归判据"
+      log "$pkg GATE regression_judges=pass"
+    else
+      echo "  ❌ gate: regression_judges 31 项回归判据未通过："
+      sed 's/^/       /' /tmp/.gate_judges.log | tail -14
+      log "$pkg GATE regression_judges=FAIL"
+      failed=$((failed+1))
+    fi
+  fi
 {end}
 """.format(begin=MARK_BEGIN, end=MARK_END)
 
